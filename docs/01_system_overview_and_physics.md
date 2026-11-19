@@ -2,18 +2,16 @@
 
 ## 1. Executive Summary & Problem Statement
 
-The ESP32-S3 Linear Actuator Controller is an industrial embedded positioning system designed to achieve high-precision closed-loop linear motion control. 
+The ESP32-S3 Linear Actuator Controller is an embedded positioning system built on a **4-layer Object-Oriented C architecture** (`HAL` → `Drivers` → `Máquina` → `Aplicação`) with **Control Block Functions** (`main/blocos/control_blocks.h`) that mirror classical control engineering block diagrams wire-by-wire.
 
-Linear actuators driven by DC motors paired with optical quadrature encoders present several classic control engineering challenges:
-1. **Kinematic Scale Conversion**: High-frequency quadrature pulse counting must be mapped continuously and deterministically into real-world physical displacement (millimeters).
-2. **Velocity Estimation & Noise Filtering**: Numerical differentiation of discrete position ticks introduces high-frequency derivative noise. Exponential Moving Average (EMA) filtering is required to yield clean velocity feedback for the PID controller.
-3. **Overrun & Mechanical Safety**: Physical hard stops at $L_{\text{max}} = 670.0\text{ mm}$ (from Home sensor to first endstop FC0) must be protected against via software deadbands, software emergency lockouts, and hardware-level power cutoffs.
+Linear actuators driven by DC motors paired with optical quadrature encoders address three core control challenges:
+1. **Kinematic Scale Conversion**: Hardware X4 quadrature pulse counting (`PCNT`) mapped deterministically to linear displacement (`mm`).
+2. **Velocity Estimation & Noise Filtering**: Numerical differentiation (`blk_derivative`) smoothed via a 1st-order Exponential Moving Average filter (`blk_lowpass_ema`) to suppress quantization noise.
+3. **Overrun & Mechanical Safety**: Physical rail limits ($L_{\text{max}} = 670.0\text{ mm}$) protected by setpoint clamping (`blk_clamp`), deadband (`blk_deadband`), anti-windup integration (`blk_integrator_aw`), Home sensor homing, and IRAM Emergency Stop preemption.
 
 ---
 
 ## 2. Mechanical System Parameters & Physical Geometry
-
-The system is calibrated around a lead-screw linear guide driven by a DC motor equipped with an optical quadrature encoder and position limit/home sensors:
 
 ### 2.1 Kinematic & Motion Parameters
 
@@ -21,10 +19,10 @@ The system is calibrated around a lead-screw linear guide driven by a DC motor e
 | :--- | :--- | :--- | :--- |
 | Lead Screw Pitch | $P$ | `42.4115` | mm / revolution |
 | Maximum Linear Travel | $L_{\text{max}}$ | `670.0` | mm |
-| Encoder Resolution | $N$ | `1000` | Pulses Per Rev (PPR) |
-| Encoder Quadrature Multiplier | $Q$ | `4` | Edges per pulse (x4 mode) |
-| Effective Edges per Rev | $N_{\text{quad}}$ | `4000` | Counts / revolution |
-| Minimum Deadband Threshold | $e_{\text{dead}}$ | `0.1` | mm |
+| Kinematic Scale (`GUIA_MM_PER_PULSE`) | $K_{\text{mm}}$ | `0.0424115` | mm / pulse |
+| Position Deadband (`deadband_mm`) | $e_{\text{dead}}$ | `0.05` | mm |
+| Velocity EMA Filter Factor (`alpha_vel`) | $\alpha_v$ | `0.20` | dimensionless |
+| Derivative EMA Filter Factor (`alpha_d`) | $\alpha_d$ | `0.15` | dimensionless |
 
 ### 2.2 Mechanical Structural & Sensor Spatial Dimensions
 
@@ -33,15 +31,14 @@ The system is calibrated around a lead-screw linear guide driven by a DC motor e
 | **Linear Guide Total Length** | `800.00` | mm (`80 cm`) | Total physical structural length of the rail |
 | **Motor Shaft Inner Diameter** | `13.50` | mm | Shaft bore / coupling inner diameter |
 | **Motor Shaft Outer Diameter** | `16.04` | mm | Shaft external diameter |
-| **Sensor Physical Dimension** | `24.30` | mm | Physical size / width of sensor housing |
+| **Sensor Physical Dimension** | `24.30` | mm | Physical width of sensor housing |
 | **Start Datum to Home Sensor** | `37.68` | mm | Distance from physical start datum to Home sensor |
 | **Start Datum to FC0 Sensor** | `700.00` | mm (`70 cm`) | Distance from physical start datum to limit switch FC0 |
 | **Inter-Sensor Distance (FC0 to FC1)** | `9.18` | mm | Separation distance between limit switches FC0 and FC1 |
 | **End of Guide to FC1 Sensor** | `38.58` | mm | Distance from physical rail end to limit switch FC1 |
 
-### 2.3 Physical System Diagram & Spatial Layout
+### 2.3 Physical System Layout
 
-#### Mechanical Assembly & Sensor Spatial Layout
 ```text
   [DC Motor & Optical Encoder]
   └─ Shaft: ID 13.50 mm, OD 16.04 mm
@@ -61,83 +58,33 @@ The system is calibrated around a lead-screw linear guide driven by a DC motor e
   └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-#### Closed-Loop Architecture Block Diagram
-```mermaid
-graph LR
-    subgraph Host / Interface
-        MB[Modbus TCP Master / Supervisory]
-        LCD[HD44780 I2C Display]
-    end
+---
 
-    subgraph ESP32-S3 Microcontroller
-        MB_Task[Core 0: Modbus TCP & IHM Task]
-        PID[Core 1: 100 Hz PID Control Task]
-        EMA[Velocity EMA Filter]
-    end
+## 3. Control Block Diagram (`main/blocos/control_blocks.h`)
 
-    subgraph Hardware Actuation & Sensing
-        PWM[MCPWM Driver GPIO 4, 5, 6]
-        DC[DC Motor + Lead Screw Rail]
-        ENC[Optical Encoder GPIO 14, 15]
-        PCNT[PCNT Hardware Counter]
-        SENS[Limit / Home / E-Stop Switches GPIO 11, 12, 37]
-    end
+Inside `guia_linear_t::step(self, dt)` (`main/maquina/guia_linear.c`), the closed-loop controller is constructed directly from modular C block functions:
 
-    MB <-->|USB Serial JTAG RTU 115200 8N1| MB_Task
-    MB_Task <-->|Shared Mutex| PID
-    PID -->|PWM & Direction| PWM
-    PWM --> DC
-    DC --> ENC
-    ENC --> PCNT
-    PCNT -->|Counts| PID
-    PID --> EMA
-    MB_Task -->|I2C| LCD
-    SENS -->|IRAM ISR Interrupt| PID
+```text
+  raw_pulses ──►[ blk_gain(K_mm) ]──► pos_mm ──►[ blk_derivative ]──►[ blk_lowpass_ema ]──► vel_mm_s
+                                        │
+  setpoint ──►[ blk_clamp 0..670 ]──►( Σ )──► erro ──►[ blk_deadband ]──┬──►[ blk_gain(Kp) ]────────────►( Σ )
+                                     -  ▲                               ├──►[ blk_integrator_aw(Ki) ]───►( Σ )──►[ blk_saturation ]──► effort (%)
+                                        │                               └──►[ blk_derivative(-pos) +    ►( Σ )      [-100..+100]
+                                        │                                     blk_lowpass_ema + gain(Kd)]  │             │
+                                        └──────────────────────────────────────────────────────────────────┴─────────────┘ (is_saturated feedback)
 ```
 
----
-
-## 3. Mathematical Kinematics & Scale Factors
-
-### 3.1 Linear Scale Factor ($K_{\text{scale}}$)
-
-The direct relation between raw PCNT hardware quadrature counts ($C$) and physical linear position ($x$) is defined by:
-
-$$K_{\text{scale}} = \frac{P}{N \times Q} = \frac{42.4115\text{ mm}}{4000\text{ counts}} = 0.010602875\text{ mm / count}$$
-
-$$\text{Position (mm)}: x(t) = C(t) \times K_{\text{scale}}$$
-
-### 3.2 Velocity Estimation & Differential Derivative
-
-The instantaneous velocity $v_{\text{raw}}(t)$ is derived via first-order numerical differentiation over the 100 Hz control tick period ($\Delta t = 0.010\text{ s}$):
-
-$$v_{\text{raw}}(k) = \frac{x(k) - x(k-1)}{\Delta t}$$
-
-To eliminate measurement spikes during startup and step changes, a guardrail bounds $\Delta t$:
-$$\Delta t_{\text{guarded}} = \max(\Delta t, 0.001\text{ s})$$
-
-### 3.3 Exponential Moving Average (EMA) Velocity Filter
-
-Raw differential velocity is smoothed using a discrete Exponential Moving Average (EMA) filter with smoothing coefficient $\alpha = 0.20$:
-
-$$v_{\text{filtered}}(k) = \alpha \cdot v_{\text{raw}}(k) + (1 - \alpha) \cdot v_{\text{filtered}}(k-1)$$
+### 3.1 Mathematical Formulation of Blocks
+- **Position Conversion**: $x(k) = \text{blk\_gain}(C(k), K_{\text{mm}}) = C(k) \cdot 0.0424115$
+- **Time Derivative (`blk_derivative`)**: $v_{\text{raw}}(k) = \frac{x(k) - x(k-1)}{\Delta t}$ with first-cycle kick suppression and $\Delta t > 0.0001\text{ s}$ guardrail.
+- **EMA Low-Pass Filter (`blk_lowpass_ema`)**: $y(k) = \alpha \cdot u(k) + (1 - \alpha) \cdot y(k-1)$.
+- **Conditional Anti-Windup Integrator (`blk_integrator_aw`)**: Freezes accumulation when the actuator output is saturated (`is_saturated == true`) and clamps accumulator to $[-100\%, +100\%]$.
+- **Derivative on Measurement**: Computed on $-x(k)$ rather than error $e(k)$ to eliminate derivative kick on setpoint steps.
 
 ---
 
-## 4. Closed-Loop Position Control & Fixed-Point Modbus Serialization
+## 4. Control Loop Specifications
 
-### 4.1 Fixed-Point Serialization
-
-Modbus RTU Holding and Input registers transmit 32-bit floating-point metrics (`position` and `velocity`) split across two 16-bit registers using Big-Endian byte order.
-
-Additionally, internal telemetry structures convert millimeters to fixed-point integer micro-units ($10^{-3}\text{ mm}$) for atomic transport when required:
-
-$$x_{\text{fixed}} = \text{round}(x(t) \times 1000.0)$$
-
----
-
-## 5. Control Loop Specifications
-
-- **Control Loop Frequency**: 100 Hz (10 ms period, executed on Core 1).
-- **Position Deadband**: $\pm 0.1\text{ mm}$ (when $|x_{\text{setpoint}} - x(t)| \le 0.1\text{ mm}$, motor effort is forced to $0.0\%$).
-- **Maximum PWM Output**: $\pm 100.0\%$ duty cycle driven via ESP32-S3 MCPWM peripheral.
+- **Control Loop Frequency**: `100 Hz` (`dt = 0.01 s`, stepped deterministically on Core 1 by `GuiaControl100Hz`). `guia_linear_t::step(self, dt)` is fully frequency-agnostic.
+- **Position Deadband**: $\pm 0.05\text{ mm}$ (resets integrator and sets motor effort to `0.0%` inside deadband).
+- **Actuator Saturation**: $[-100.0\%, +100.0\%]$ PWM duty cycle driven through `servo_motor_t` → `motor_t` → `pwm_t` (MCPWM 20 kHz).

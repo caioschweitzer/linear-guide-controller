@@ -1,39 +1,30 @@
 # Chapter 2: Hardware Electronics & Electrical Wiring
 
-## 1. System Pinout Specification
+## 1. System Pinout Specification (ESP32-S3)
 
-The ESP32-S3 microcontroller communicates with sensors, actuators, user interface displays, and the Ethernet WIZ550io module through dedicated GPIO pins:
+All pin assignments are centralized in `main/app/app_controller.h` and passed down through the object constructors into the Drivers and HAL layers:
 
-| Peripheral / Signal | ESP32-S3 GPIO | Signal Type | Electrical Characteristics |
+| Peripheral / Signal | ESP32-S3 GPIO | HAL / Driver Module | Electrical Characteristics |
 | :--- | :--- | :--- | :--- |
-| **I2C Display SDA** | `GPIO 1` | Open-Drain | I2C Data Line (External 4.7kΩ Pull-Up) |
-| **I2C Display SCL** | `GPIO 2` | Open-Drain | I2C Clock Line (External 4.7kΩ Pull-Up) |
-| **Motor PWM Enable** | `GPIO 4` | MCPWM Output | 20 kHz PWM (0 to 100% duty) |
-| **Motor Direction IN1** | `GPIO 5` | Digital Output | Direction Control Signal 1 |
-| **Motor Direction IN2** | `GPIO 6` | Digital Output | Direction Control Signal 2 |
-| **Status LED Indicator** | `GPIO 7` | Digital Output | Active-HIGH Output (System State LED) |
-| **Start Button** | `GPIO 11` | Digital Input | Active-HIGH (Internal Pull-Down, 50 ms Debounced, Toggles `IDLE <-> MOVING`) |
-| **Emergency Stop Button** | `GPIO 12` | Interrupt Input | Active-HIGH (Internal Pull-Down, Posedge ISR) |
-| **Driver Safety Cutoff** | `GPIO 13` | Digital Output | Active-HIGH (Hardware MOSFET Gate Enable) |
-| **Encoder Phase A** | `GPIO 14` | Digital Input | Quadrature A (Internal Pull-Up) |
-| **Encoder Phase B** | `GPIO 15` | Digital Input | Quadrature B (Internal Pull-Up) |
-| **Home Sensor** | `GPIO 37` | Digital Input | Active-HIGH when triggered (NC/NF Sensor wired to GND, Internal Pull-Up) |
-| **W5500 INT** | `GPIO 17` | Input | WIZ550io Interrupt (Active-Low, Ethernet Events) |
-| **W5500 SPI SCLK** | `GPIO 18` | SPI2 Clock | SPI2 Clock to WIZ550io (10 MHz) |
-| **W5500 SPI MISO** | `GPIO 10` | SPI2 Input | SPI2 Master In / Slave Out |
-| **W5500 SPI CS** | `GPIO 21` | SPI2 Output | SPI2 Chip Select (Active-Low) |
-| **W5500 RST** | `GPIO 9` | Digital Output | WIZ550io Hardware Reset (Active-Low) |
-| **W5500 SPI MOSI** | `GPIO 8` | SPI2 Output | SPI2 Master Out / Slave In |
-| **Console TX (USB-C)** | `GPIO 43` | UART Output | UART0 TX — ESP-IDF console logging (re-enabled) |
-| **Console RX (USB-C)** | `GPIO 44` | UART Input | UART0 RX — UART0 receive (USB-C programmer port) |
+| **I2C Display SDA** | `GPIO 1` | `hal/i2c` → `drivers/display` | Open-Drain I2C Data (`50 kHz`, Internal Pull-Up) |
+| **I2C Display SCL** | `GPIO 2` | `hal/i2c` → `drivers/display` | Open-Drain I2C Clock (`50 kHz`, Internal Pull-Up) |
+| **Motor PWM Enable** | `GPIO 4` | `hal/pwm` → `drivers/motor` | 20 kHz MCPWM Output (`0.0%` to `100.0%` duty) |
+| **Motor Direction IN1** | `GPIO 5` | `hal/dio` → `drivers/motor` | Digital Output (H-Bridge Direction 1) |
+| **Motor Direction IN2** | `GPIO 6` | `hal/dio` → `drivers/motor` | Digital Output (H-Bridge Direction 2) |
+| **Status LED Indicator** | `GPIO 7` | `hal/dio` → `drivers/led` | Digital Output Active-HIGH (Internal Pull-Down) |
+| **Start Button** | `GPIO 11` | `hal/dio` → `drivers/botao` | Active-HIGH Input (Internal Pull-Down, 50 ms debounce, toggles `IDLE ↔ MOVING`) |
+| **Emergency Stop Button** | `GPIO 12` | `hal/dio` → `drivers/botao` | Active-HIGH Input (Internal Pull-Down, Rising-Edge IRAM ISR) |
+| **Safety Enable Input** | `GPIO 13` | `hal/dio` → `drivers/botao` | Active-HIGH Input (Internal Pull-Down, reported in Modbus Discrete Bit 2) |
+| **Encoder Phase A** | `GPIO 14` | `hal/pcnt` → `drivers/encoder` | X4 Quadrature Input (Internal Pull-Up, 1000 ns glitch filter) |
+| **Encoder Phase B** | `GPIO 15` | `hal/pcnt` → `drivers/encoder` | X4 Quadrature Input (Internal Pull-Up, 1000 ns glitch filter) |
+| **USB Serial JTAG D- / D+** | `GPIO 19` / `GPIO 20` | `hal/usart` → `drivers/modbus` | Native USB-C Modbus RTU (`115200 8N1`, Slave ID `1`) |
+| **Home Sensor** | `GPIO 37` | `hal/dio` → `drivers/botao` | Active-HIGH when triggered (NC/NF sensor wired to GND, Internal Pull-Up) |
 
 ---
 
-## 2. Emergency Cutoff Hardware Circuitry
+## 2. Emergency Stop & Safety Interlock
 
-To achieve true physical safety independent of FreeRTOS task scheduling or software lockups, `GPIO 13` acts as a direct hardware gate to the H-Bridge motor driver enable pin:
-
-```
+```text
                   +3.3V Power Rail
                            │
                     ┌──────┴──────┐
@@ -42,29 +33,22 @@ To achieve true physical safety independent of FreeRTOS task scheduling or softw
                     └──────┬──────┘
                            │
    ESP32-S3 GPIO 12 ◄──────┴───────┐
-   (Posedge ISR)                   │
+   (Rising-Edge ISR)               │
                              ┌─────┴─────┐
                              │ Internal  │
                              │ Pull-Down │
                              └─────┬─────┘
                                   GND
-
-   ESP32-S3 GPIO 13 ───────────────┐
-   (Hardware Enable Output)        │
-                                   ▼
-                             ┌───────────┐
-                             │  N-MOSFET │ ───► Power to H-Bridge Driver
-                             └───────────┘
 ```
 
-### Safety Interlock Behavior:
-1. Under normal operation (`IDLE` / `MOVING`), `GPIO 13` is set to `HIGH` (+3.3V), keeping the H-bridge driver enabled.
-2. When the Emergency Stop button is pressed (`GPIO 12` driven `HIGH`), the IRAM-resident interrupt (`gpio12_emergency_isr`) immediately executes in $< 1\ \mu\text{s}$, driving `GPIO 13` `LOW` (0V).
-3. The N-MOSFET turns off instantly, cutting power to the H-Bridge motor driver regardless of PWM signals.
+### Safety Interlock Behavior
+1. When `GPIO 12` rises `HIGH`, `app_emergency_isr()` (IRAM-resident) validates the pin level for glitch rejection, atomically sets `state = APP_STATE_EMERGENCY`, and immediately wakes the Core 1 `GuiaControl100Hz` task via `vTaskNotifyGiveFromISR`.
+2. The Core 1 task commands `guia.emergency_stop(&guia)` and `servo.brake(&servo)` (`IN1=0, IN2=0, PWM=0%`).
+3. Leaving `APP_STATE_EMERGENCY` requires releasing the physical E-Stop button (`GPIO 12 == LOW`) and sending an explicit `MB_CMD_RESET` or `MB_CMD_STOP` command.
 
-### 2.1 Home Sensor Circuitry (NC / NF to GND)
+---
 
-The mechanical datum (Home) is detected by a Normally Closed (NC / NF) sensor wired between **GND** and **`GPIO 37`** with the ESP32-S3 internal **pull-up** resistor enabled:
+## 3. Home Sensor Circuitry (NC / NF to GND)
 
 ```text
        +3.3V (Internal Pull-Up ~45kΩ)
@@ -78,52 +62,22 @@ The mechanical datum (Home) is detected by a Normally Closed (NC / NF) sensor wi
             GND
 ```
 
-#### Sensor Operational Logic:
-1. **Carriage Away from Home (Repouso)**: The NC contact is closed to GND (`gpio == 0`). The firmware interprets this as `CLEAR` / un-triggered.
-2. **Carriage at Home Datum**: The NC contact opens, and the internal pull-up pulls `GPIO 37` to +3.3V (`gpio == 1`). The firmware interprets this as `HOME DETECTED`, engages active braking (`motor_brake`), clears the encoder count to zero, and returns to `IDLE`.
-3. **Fail-Safe Disconnection**: If the sensor wire is broken or disconnected, `GPIO 37` pulls to +3.3V (`gpio == 1`), immediately stopping homing rather than crashing into the mechanical endstop.
+- **Away from Home**: NC contact closed to GND → `GPIO 37 == LOW` → `sensor_home.is_pressed() == false`.
+- **At Home (or Broken Wire Fail-Safe)**: NC contact opens → pull-up drives `GPIO 37 == HIGH` → `sensor_home.is_pressed() == true`. `guia_linear_t` immediately brakes, zeroes the encoder, resets kinematics blocks, and signals routine completion.
 
 ---
 
-## 3. Motor Driver & PWM Interface
+## 4. Motor Driver & H-Bridge Interface
 
-The actuator motor is driven by a standard dual-channel H-Bridge driver (e.g. L298N) controlled by the ESP32-S3 **MCPWM (Motor Control Pulse Width Modulator)** peripheral:
-- **Frequency**: 20 kHz (above audible frequency range) on `GPIO 4` (Enable).
-- **Forward Motion**: PWM applied on `GPIO 4`, `GPIO 5` (`IN1`) set `HIGH`, `GPIO 6` (`IN2`) set `LOW`.
-- **Reverse Motion**: PWM applied on `GPIO 4`, `GPIO 5` (`IN1`) set `LOW`, `GPIO 6` (`IN2`) set `HIGH`.
-- **Passive Braking / Zero Stop**: Both `GPIO 5` (`IN1`) and `GPIO 6` (`IN2`) set `LOW`, PWM duty 0%.
-
----
-
-## 4. User Interface (IHM) & Network Interfaces
-
-### 4.1 HD44780 I2C LCD Display (16x2)
-- Connected to `GPIO 1` (SDA) and `GPIO 2` (SCL) operating at 50 kHz I2C bus clock.
-- Updated periodically with string change caching by the Core 0 IHM Task.
-
-### 4.2 Native USB Serial JTAG — Modbus RTU (`115200 8N1`)
-- On this branch (`feat/modbus-rtu-usb`), Modbus RTU communication runs directly over the ESP32-S3 **USB Serial JTAG** peripheral (`GPIO 19` D-, `GPIO 20` D+) at `115200 8N1`.
-- ASCII console logging is suppressed (`ESP_LOG_NONE`) so binary Modbus RTU frames are not corrupted on the USB serial bridge.
+Driven by `drivers/motor.c` via `hal/pwm.c` (MCPWM 20 kHz) and two `hal/dio.c` pins (`IN1`, `IN2`):
+- **Forward (`effort > 0`)**: `IN1 = 1`, `IN2 = 0`, `PWM = |effort|%`.
+- **Reverse (`effort < 0`)**: `IN1 = 0`, `IN2 = 1`, `PWM = |effort|%`.
+- **Brake (`brake()` or `effort == 0`)**: `IN1 = 0`, `IN2 = 0`, `PWM = 0%`.
+- **Direction Reversal Protection**: Automatically inserts a `100 µs` passive short-brake (`delay_us(100)`) when reversing polarity to prevent shoot-through and reduce back-EMF stress.
 
 ---
 
-## 5. ESP32-S3 Datasheet Pin Routing & Compliance Audit
+## 5. User Interface (IHM) & Native USB Interface
 
-A comprehensive hardware pin routing audit was performed against the Espressif ESP32-S3 Datasheet (`docs/esp32-s3_datasheet_en.pdf`). The system's pin routing complies with all hardware silicon constraints:
-
-1. **Strapping Pin Isolation**:
-   - ESP32-S3 hardware strapping pins (`GPIO 0`, `GPIO 3`, `GPIO 45`, `GPIO 46`) control chip boot modes and `VDD_SPI` power rail voltage.
-   - **Verification**: None of the active system signals use these strapping pins, preventing boot mode corruption during startup.
-
-2. **SPI Flash & PSRAM Protection**:
-   - Quad SPI Flash utilizes `GPIO 26` through `GPIO 32` (with `GPIO 33–37` only reserved on Octal Flash/PSRAM variants).
-   - **Verification**: All active system pins (`GPIO 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 21, 37, 43, 44`) are isolated from the Quad SPI Flash bus.
-
-3. **Native USB & JTAG Pin Preservation**:
-   - Native USB OTG (`GPIO 19` D-, `GPIO 20` D+) and JTAG debugging pins (`GPIO 39–42`) are reserved exclusively by hardware and must not be used for any other peripheral.
-   - **Verification**: `GPIO 19` (USB D-) and `GPIO 20` (USB D+) are unassigned in firmware. SPI2 MOSI is routed to `GPIO 8` and MISO to `GPIO 10`. Zero signal collisions with native USB and JTAG debug hardware.
-
-4. **Hardware UART0 COM Port Mapping**:
-   - `GPIO 43` (TXD0) and `GPIO 44` (RXD0) are mapped to `UART_NUM_0`, connected to the onboard USB-to-Serial converter (CP210x / CH340).
-   - **Previously**: UART0 was used for Modbus RTU, requiring log suppression (`ESP_LOG_NONE`).
-   - **Current**: UART0 is used solely for ESP-IDF console logging (`ESP_LOG_INFO`). Modbus communication is now handled exclusively over Ethernet (TCP port 502).
+- **HD44780 16x2 I2C LCD**: Address `0x27`, `50 kHz` on `GPIO 1` (SDA) / `GPIO 2` (SCL), driven in 4-bit PCF8574 mode with non-blocking automatic reconnection (`2000 ms` retry cooldown) upon I2C NACK.
+- **Native USB Serial JTAG (`GPIO 19` / `GPIO 20`)**: Carries binary Modbus RTU frames at `115200 8N1`. `hal/usart.c` suppresses ESP-IDF ASCII logs (`esp_log_level_set("*", ESP_LOG_NONE)`) to keep the binary stream uncorrupted.
