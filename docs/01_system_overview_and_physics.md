@@ -65,12 +65,12 @@ The system is calibrated around a lead-screw linear guide driven by a DC motor e
 ```mermaid
 graph LR
     subgraph Host / Interface
-        MB[Modbus RTU Master]
+        MB[Modbus TCP Master / Supervisory]
         LCD[HD44780 I2C Display]
     end
 
     subgraph ESP32-S3 Microcontroller
-        MB_Task[Core 0: Modbus & IHM Task]
+        MB_Task[Core 0: Modbus TCP & IHM Task]
         PID[Core 1: 100 Hz PID Control Task]
         EMA[Velocity EMA Filter]
     end
@@ -80,10 +80,10 @@ graph LR
         DC[DC Motor + Lead Screw Rail]
         ENC[Optical Encoder GPIO 14, 15]
         PCNT[PCNT Hardware Counter]
-        SENS[Limit / E-Stop Switches GPIO 11, 12]
+        SENS[Limit / Home / E-Stop Switches GPIO 11, 12, 37]
     end
 
-    MB <-->|RS485 UART0| MB_Task
+    MB <-->|USB Serial JTAG RTU 115200 8N1| MB_Task
     MB_Task <-->|Shared Mutex| PID
     PID -->|PWM & Direction| PWM
     PWM --> DC
