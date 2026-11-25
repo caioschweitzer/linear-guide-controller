@@ -239,6 +239,10 @@ static esp_err_t modbus_init_impl(modbus_t *self) {
     float_to_regs(100.0f, &self->holding.open_loop_pwm_hi, &self->holding.open_loop_pwm_lo);
     self->holding.open_loop_mode = 0;
     float_to_regs(400.0f, &self->holding.open_loop_coast_pos_hi, &self->holding.open_loop_coast_pos_lo);
+    float_to_regs(250.0f, &self->holding.sine_center_hi, &self->holding.sine_center_lo);
+    float_to_regs(100.0f, &self->holding.sine_amp_hi, &self->holding.sine_amp_lo);
+    float_to_regs(0.25f, &self->holding.sine_freq_hi, &self->holding.sine_freq_lo);
+    self->holding.sine_cycles = 0;
 
     esp_err_t err = self->usart.init(&self->usart);
     if (err == ESP_OK) {
@@ -342,6 +346,28 @@ static void modbus_get_open_loop_config_impl(modbus_t *self, float *pwm_pct, uin
     if (coast_pos_mm) *coast_pos_mm = coast_pos;
 }
 
+static void modbus_get_sine_config_impl(modbus_t *self, float *center_mm, float *amp_mm, float *freq_hz, uint16_t *cycles) {
+    if (!self) return;
+    float center = regs_to_float(self->holding.sine_center_hi, self->holding.sine_center_lo);
+    float amp = regs_to_float(self->holding.sine_amp_hi, self->holding.sine_amp_lo);
+    float freq = regs_to_float(self->holding.sine_freq_hi, self->holding.sine_freq_lo);
+    if (isnan(center) || isinf(center) || center < 0.0f) center = 0.0f;
+    if (center > 670.0f) center = 670.0f;
+    if (isnan(amp) || isinf(amp) || amp < 0.0f) amp = 0.0f;
+    if (amp > 335.0f) amp = 335.0f;
+    if (isnan(freq) || isinf(freq) || freq <= 0.0f) freq = 0.25f;
+    if (freq > 10.0f) freq = 10.0f;
+    if (center_mm) *center_mm = center;
+    if (amp_mm) *amp_mm = amp;
+    if (freq_hz) *freq_hz = freq;
+    if (cycles) *cycles = self->holding.sine_cycles;
+}
+
+static void modbus_set_setpoint_readback_impl(modbus_t *self, float setpoint_mm) {
+    if (!self) return;
+    float_to_regs(setpoint_mm, &self->holding.setpoint_hi, &self->holding.setpoint_lo);
+}
+
 static uint16_t modbus_get_burst_read_index_impl(modbus_t *self) {
     if (!self) return 0;
     return self->holding.burst_read_index;
@@ -389,6 +415,8 @@ void modbus_create(modbus_t *self, uint8_t slave_id, uint32_t baudrate) {
     self->get_setpoint = modbus_get_setpoint_impl;
     self->get_pid_gains = modbus_get_pid_gains_impl;
     self->get_open_loop_config = modbus_get_open_loop_config_impl;
+    self->get_sine_config = modbus_get_sine_config_impl;
+    self->set_setpoint_readback = modbus_set_setpoint_readback_impl;
     self->get_burst_read_index = modbus_get_burst_read_index_impl;
     self->set_telemetry = modbus_set_telemetry_impl;
     self->set_burst_sample = modbus_set_burst_sample_impl;

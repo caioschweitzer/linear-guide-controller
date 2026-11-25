@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_attr.h"
+#include "driver/gpio_filter.h"
+
+#define APP_EMERGENCY_DEBOUNCE_TICKS 10 // 10 ms continuous HIGH at 1000 Hz
 
 static const char *app_state_to_str(app_state_t state) {
     switch (state) {
@@ -28,12 +31,10 @@ static void IRAM_ATTR app_emergency_isr(void *ctx) {
     app_controller_t *self = (app_controller_t *)ctx;
     if (!self) return;
 
-    // Glitch rejection: verify pin is still active-high
+    // Glitch rejection: verify pin is still active-high; Core 1 performs 10 ms continuous debounce
     if (gpio_get_level((gpio_num_t)APP_PIN_BTN_EMERGENCY) == 0) {
         return;
     }
-
-    atomic_store(&self->state, (uint16_t)APP_STATE_EMERGENCY);
 
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     if (self->control_task_handle != NULL) {
@@ -96,20 +97,30 @@ static void app_trigger_emergency_impl(app_controller_t *self) {
     }
 }
 
-// Core 1: Deterministic 100 Hz Real-Time Control Loop (GuiaLinear boundary)
+// Core 1: Deterministic 1000 Hz Real-Time Control Loop (GuiaLinear boundary)
 static void app_control_task_core1(void *pvParameters) {
     app_controller_t *self = (app_controller_t *)pvParameters;
     TickType_t last_wake = xTaskGetTickCount();
-    const TickType_t period = pdMS_TO_TICKS(10); // 100 Hz (dt = 0.01s)
+    const TickType_t period = pdMS_TO_TICKS(1); // 1000 Hz (dt = 0.001s)
+    uint8_t emerg_high_ticks = 0;
 
     while (1) {
-        // Immediate ISR emergency preemption check
-        if (ulTaskNotifyTake(pdTRUE, 0) > 0 || self->btn_emergency.is_pressed(&self->btn_emergency)) {
-            atomic_store(&self->state, (uint16_t)APP_STATE_EMERGENCY);
-            self->guia.emergency_stop(&self->guia);
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+
+        // Hardware emergency requires 10 ms continuous HIGH to reject EMI spikes
+        if (self->btn_emergency.is_pressed(&self->btn_emergency)) {
+            if (emerg_high_ticks < APP_EMERGENCY_DEBOUNCE_TICKS) {
+                emerg_high_ticks++;
+            }
+            if (emerg_high_ticks >= APP_EMERGENCY_DEBOUNCE_TICKS) {
+                atomic_store(&self->state, (uint16_t)APP_STATE_EMERGENCY);
+                self->guia.emergency_stop(&self->guia);
+            }
+        } else {
+            emerg_high_ticks = 0;
         }
 
-        self->guia.step(&self->guia, 0.01f);
+        self->guia.step(&self->guia, 0.001f);
 
         vTaskDelayUntil(&last_wake, period);
     }
@@ -122,13 +133,10 @@ static void app_supervision_task_core0(void *pvParameters) {
     while (1) {
         uint32_t now_ms = millis();
 
-        // 1. Poll Modbus RTU frame over HAL USART (up to 10 ms non-blocking wait)
-        self->modbus.poll(&self->modbus, 10);
+        // 1. Poll Modbus RTU frame over HAL USART (up to 2 ms non-blocking wait)
+        self->modbus.poll(&self->modbus, 2);
 
-        // 2. Check hardware emergency level
-        if (self->btn_emergency.is_pressed(&self->btn_emergency)) {
-            self->trigger_emergency(self);
-        }
+        // 2. Hardware emergency is debounced (10 ms) and latched by Core 1 control loop
 
         // 3. Process physical Start button with 50 ms debounce (toggle IDLE <-> MOVING)
         bool start_raw = self->btn_start.is_pressed(&self->btn_start);
@@ -158,6 +166,17 @@ static void app_supervision_task_core0(void *pvParameters) {
             self->request_state(self, APP_STATE_HOMING);
         } else if (cmd == MB_CMD_OPEN_LOOP_TEST) {
             self->request_state(self, APP_STATE_OPEN_LOOP_TEST);
+        } else if (cmd == MB_CMD_SINE_START) {
+            if (!self->btn_emergency.is_pressed(&self->btn_emergency) &&
+                (app_state_t)atomic_load(&self->state) != APP_STATE_EMERGENCY) {
+                float center = 250.0f, amp = 100.0f, freq = 0.25f;
+                uint16_t cycles = 0;
+                self->modbus.get_sine_config(&self->modbus, &center, &amp, &freq, &cycles);
+                atomic_store(&self->state, (uint16_t)APP_STATE_MOVING);
+                self->guia.start_sine(&self->guia, center, amp, freq, cycles);
+            }
+        } else if (cmd == MB_CMD_SINE_STOP) {
+            self->guia.stop_sine(&self->guia);
         } else if (cmd == MB_CMD_SIMULATE_EMERGENCY) {
             self->trigger_emergency(self);
         }
@@ -169,9 +188,14 @@ static void app_supervision_task_core0(void *pvParameters) {
             self->request_state(self, APP_STATE_MOVING);
         }
 
-        // 5. Forward setpoint and PID gains from Modbus to GuiaLinear
-        float sp = self->modbus.get_setpoint(&self->modbus);
-        self->guia.set_setpoint(&self->guia, sp);
+        // 5. Forward setpoint (when native sine generator is inactive) and PID gains from Modbus to GuiaLinear
+        guia_telemetry_t pre_tel = self->guia.get_telemetry(&self->guia);
+        if (!pre_tel.sine_active) {
+            float sp = self->modbus.get_setpoint(&self->modbus);
+            self->guia.set_setpoint(&self->guia, sp);
+        } else {
+            self->modbus.set_setpoint_readback(&self->modbus, pre_tel.setpoint_mm);
+        }
 
         float kp = self->guia.kp;
         float ki = self->guia.ki;
@@ -244,13 +268,22 @@ static esp_err_t app_controller_init_impl(app_controller_t *self) {
 
     self->btn_emergency.attach_isr(&self->btn_emergency, app_emergency_isr, self);
 
+    gpio_pin_glitch_filter_config_t emerg_filter_cfg = {
+        .clk_src = GLITCH_FILTER_CLK_SRC_DEFAULT,
+        .gpio_num = (gpio_num_t)APP_PIN_BTN_EMERGENCY,
+    };
+    gpio_glitch_filter_handle_t emerg_filter = NULL;
+    if (gpio_new_pin_glitch_filter(&emerg_filter_cfg, &emerg_filter) == ESP_OK) {
+        gpio_glitch_filter_enable(emerg_filter);
+    }
+
     return ESP_OK;
 }
 
 static void app_controller_start_impl(app_controller_t *self) {
     if (!self) return;
 
-    // Core 1: 100 Hz Real-Time Control Task for GuiaLinear
+    // Core 1: 1000 Hz Real-Time Control Task for GuiaLinear
     xTaskCreatePinnedToCore(
         app_control_task_core1,
         "GuiaControl100Hz",

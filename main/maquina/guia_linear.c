@@ -2,6 +2,10 @@
 #include <math.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 static void guia_reset_pid_blocks(guia_linear_t *self) {
     blk_integrator_reset(&self->st_pid_int);
     blk_derivative_reset(&self->st_pid_d_deriv);
@@ -45,6 +49,12 @@ static void guia_step_impl(guia_linear_t *self, float dt) {
     float ol_pwm_pct = self->ol_pwm_pct;
     uint16_t ol_mode = self->ol_mode;
     float ol_coast_pos_mm = self->ol_coast_pos_mm;
+    bool sine_active = self->sine_active;
+    float sine_center = self->sine_center_mm;
+    float sine_amp = self->sine_amp_mm;
+    float sine_freq = self->sine_freq_hz;
+    uint16_t sine_cycles = self->sine_cycles;
+    double sine_elapsed = self->sine_elapsed_s;
     portEXIT_CRITICAL(&self->lock);
 
     // 2. Feedback Block Diagram: Raw Pulses -> Position (mm) -> Filtered Velocity (mm/s)
@@ -73,6 +83,24 @@ static void guia_step_impl(guia_linear_t *self, float dt) {
         self->ol_coasting = false;
         self->ol_zero_vel_time_s = 0.0f;
 
+        if (sine_active) {
+            if (sine_cycles > 0 && (sine_elapsed * (double)sine_freq) >= (double)sine_cycles) {
+                setpoint_mm = blk_clamp(sine_center, 0.0f, self->max_travel_mm);
+                portENTER_CRITICAL(&self->lock);
+                self->sine_active = false;
+                self->setpoint_mm = setpoint_mm;
+                portEXIT_CRITICAL(&self->lock);
+            } else {
+                double phase = 2.0 * M_PI * (double)sine_freq * sine_elapsed;
+                setpoint_mm = blk_clamp(sine_center + sine_amp * (float)sin(phase), 0.0f, self->max_travel_mm);
+                double next_elapsed = sine_elapsed + (double)dt;
+                portENTER_CRITICAL(&self->lock);
+                self->sine_elapsed_s = next_elapsed;
+                self->setpoint_mm = setpoint_mm;
+                portEXIT_CRITICAL(&self->lock);
+            }
+        }
+
         // Wire-by-wire Control Block Diagram:
         // Setpoint -> [Clamp 0..670] -> (+) -> [Deadband] -> P / I_aw / D_filt -> (+) -> [Saturation -100..100] -> ServoMotor
         float sp_clamped = blk_clamp(setpoint_mm, 0.0f, self->max_travel_mm);
@@ -92,6 +120,7 @@ static void guia_step_impl(guia_linear_t *self, float dt) {
 
             float u_pid = blk_sum3(u_p, u_i, u_d);
             float effort = blk_saturation(u_pid, -100.0f, 100.0f, &self->is_saturated);
+
             self->servo.set_effort(&self->servo, effort);
         }
         return;
@@ -253,8 +282,31 @@ static void guia_set_pid_gains_impl(guia_linear_t *self, float kp, float ki, flo
 static void guia_start_closed_loop_impl(guia_linear_t *self) {
     if (!self) return;
     portENTER_CRITICAL(&self->lock);
+    self->sine_active = false;
     self->routine_finished = false;
     self->mode = GUIA_MODE_CLOSED_LOOP;
+    portEXIT_CRITICAL(&self->lock);
+}
+
+static void guia_start_sine_impl(guia_linear_t *self, float center_mm, float amp_mm, float freq_hz, uint16_t cycles) {
+    if (!self) return;
+    portENTER_CRITICAL(&self->lock);
+    self->sine_center_mm = blk_clamp(center_mm, 0.0f, self->max_travel_mm);
+    self->sine_amp_mm = blk_clamp(amp_mm, 0.0f, self->max_travel_mm * 0.5f);
+    self->sine_freq_hz = (freq_hz > 0.0f) ? freq_hz : 0.25f;
+    self->sine_cycles = cycles;
+    self->sine_elapsed_s = 0.0;
+    self->sine_active = true;
+    self->setpoint_mm = self->sine_center_mm;
+    self->routine_finished = false;
+    self->mode = GUIA_MODE_CLOSED_LOOP;
+    portEXIT_CRITICAL(&self->lock);
+}
+
+static void guia_stop_sine_impl(guia_linear_t *self) {
+    if (!self) return;
+    portENTER_CRITICAL(&self->lock);
+    self->sine_active = false;
     portEXIT_CRITICAL(&self->lock);
 }
 
@@ -282,6 +334,7 @@ static void guia_start_open_loop_impl(guia_linear_t *self, float pwm_pct, uint16
 static void guia_stop_idle_impl(guia_linear_t *self) {
     if (!self) return;
     portENTER_CRITICAL(&self->lock);
+    self->sine_active = false;
     self->routine_finished = false;
     self->mode = GUIA_MODE_IDLE;
     portEXIT_CRITICAL(&self->lock);
@@ -290,6 +343,7 @@ static void guia_stop_idle_impl(guia_linear_t *self) {
 static void guia_emergency_stop_impl(guia_linear_t *self) {
     if (!self) return;
     portENTER_CRITICAL(&self->lock);
+    self->sine_active = false;
     self->routine_finished = false;
     self->mode = GUIA_MODE_EMERGENCY;
     portEXIT_CRITICAL(&self->lock);
@@ -303,7 +357,9 @@ static guia_telemetry_t guia_get_telemetry_impl(guia_linear_t *self) {
     t.position_mm = self->current_pos_mm;
     t.velocity_mm_s = self->current_vel_mm_s;
     t.effort_pct = self->servo.get_effort(&self->servo);
+    t.setpoint_mm = self->setpoint_mm;
     t.active_mode = self->mode;
+    t.sine_active = self->sine_active;
     t.routine_finished = self->routine_finished;
     portEXIT_CRITICAL(&self->lock);
 
@@ -364,6 +420,8 @@ void guia_linear_create(guia_linear_t *self,
     self->start_closed_loop = guia_start_closed_loop_impl;
     self->start_homing = guia_start_homing_impl;
     self->start_open_loop = guia_start_open_loop_impl;
+    self->start_sine = guia_start_sine_impl;
+    self->stop_sine = guia_stop_sine_impl;
     self->stop_idle = guia_stop_idle_impl;
     self->emergency_stop = guia_emergency_stop_impl;
     self->get_telemetry = guia_get_telemetry_impl;

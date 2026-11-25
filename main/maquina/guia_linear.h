@@ -52,8 +52,10 @@ typedef struct {
     float position_mm;
     float velocity_mm_s;
     float effort_pct;
+    float setpoint_mm;
     guia_mode_t active_mode;
     bool is_home_pressed;
+    bool sine_active;
     bool routine_finished; // Set true when HOMING or OPEN_LOOP completes autonomously
 } guia_telemetry_t;
 
@@ -97,6 +99,14 @@ typedef struct guia_linear_s {
     float ol_zero_vel_time_s;
     guia_burst_buffer_t burst_buffer;
 
+    // Native 1000 Hz sine-wave trajectory generator state
+    bool sine_active;
+    float sine_center_mm;
+    float sine_amp_mm;
+    float sine_freq_hz;
+    uint16_t sine_cycles;
+    double sine_elapsed_s;
+
     // Thread-safety boundary with Application layer
     portMUX_TYPE lock;
     bool is_initialized;
@@ -109,6 +119,8 @@ typedef struct guia_linear_s {
     void (*start_closed_loop)(struct guia_linear_s *self);
     void (*start_homing)(struct guia_linear_s *self);
     void (*start_open_loop)(struct guia_linear_s *self, float pwm_pct, uint16_t mode, float coast_pos_mm);
+    void (*start_sine)(struct guia_linear_s *self, float center_mm, float amp_mm, float freq_hz, uint16_t cycles);
+    void (*stop_sine)(struct guia_linear_s *self);
     void (*stop_idle)(struct guia_linear_s *self);
     void (*emergency_stop)(struct guia_linear_s *self);
     guia_telemetry_t (*get_telemetry)(struct guia_linear_s *self);
