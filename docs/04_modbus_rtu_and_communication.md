@@ -25,9 +25,10 @@ The controller implements a pure Modbus RTU slave driver (`main/drivers/modbus.h
                  └─ usb_serial_jtag_driver_install(1024B RX/TX)
 
   app_supervision_task_core0 (Core 0)
-       ├─ modbus.poll(&modbus, 10 ms)   // Reads RX bytes, validates CRC-16, answers master
+       ├─ modbus.poll(&modbus, 2 ms)    // Reads RX bytes, validates CRC-16, answers master
        ├─ modbus.pop_command()          // Consumes Holding Reg 0x0002 command
-       ├─ modbus.get_setpoint() / get_pid_gains() / get_open_loop_config()
+       ├─ modbus.get_setpoint() / get_pid_gains() / get_open_loop_config() / get_sine_config()
+       ├─ modbus.set_setpoint_readback()// Mirrors live sine setpoint to 0x0000..0x0001
        ├─ modbus.set_telemetry(...)     // Publishes pos, vel, duty, state, discrete bits, LED
        └─ modbus.set_burst_sample(...)  // Publishes indexed sample from guia_linear_t
 ```
@@ -58,14 +59,18 @@ The controller implements a pure Modbus RTU slave driver (`main/drivers/modbus.h
 | Address | Parameter | Format | Unit / Values | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x0000` – `0x0001` | `position_setpoint` | Float32 (Big-Endian) | mm | Target linear position setpoint (`0.0` to `670.0` mm). |
-| `0x0002` | `command` | uint16 | Enumerated | `1` = START, `2` = STOP, `3` = RESET, `4` = HOME, `5` = OPEN_LOOP_TEST, `99` = EMERGENCY |
-| `0x0003` – `0x0004` | `kp` | Float32 (Big-Endian) | Dimensionless | Proportional Gain $K_p$ (Default: `2.0`). |
-| `0x0005` – `0x0006` | `ki` | Float32 (Big-Endian) | 1/s | Integral Gain $K_i$ (Default: `0.5`). |
-| `0x0007` – `0x0008` | `kd` | Float32 (Big-Endian) | s | Derivative Gain $K_d$ (Default: `0.05`). |
+| `0x0002` | `command` | uint16 | Enumerated | `1` = START, `2` = STOP, `3` = RESET, `4` = HOME, `5` = OPEN_LOOP_TEST, `6` = SINE_START, `7` = SINE_STOP, `99` = EMERGENCY |
+| `0x0003` – `0x0004` | `kp` | Float32 (Big-Endian) | Dimensionless | Proportional Gain $K_p$ (Default: `2.0`, 6 decimal places in UI). |
+| `0x0005` – `0x0006` | `ki` | Float32 (Big-Endian) | 1/s | Integral Gain $K_i$ (Default: `0.5`, 6 decimal places in UI). |
+| `0x0007` – `0x0008` | `kd` | Float32 (Big-Endian) | s | Derivative Gain $K_d$ (Default: `0.05`, 6 decimal places in UI). |
 | `0x0009` | `burst_read_index` | uint16 | `0` – `824` | Sample index to expose in burst Input Registers (`0x0009`–`0x0010`). |
 | `0x000A` – `0x000B` | `open_loop_pwm` | Float32 (Big-Endian) | % | Open-loop step PWM level (`1.0` to `100.0 %`, Default: `100.0`). |
 | `0x000C` | `open_loop_mode` | uint16 | Enumerated | `0` = Active Brake (`536 mm`), `1` = Coast-to-Stop (Default: `0`). |
 | `0x000D` – `0x000E` | `open_loop_coast_pos_mm` | Float32 (Big-Endian) | mm | Step-down to `0%` threshold in Coast mode (`50.0` to `536.0` mm, Default: `400.0`). |
+| `0x000F` – `0x0010` | `sine_center_mm` | Float32 (Big-Endian) | mm | Native sine-wave center position (`0.0` to `670.0` mm, Default: `250.0`). |
+| `0x0011` – `0x0012` | `sine_amp_mm` | Float32 (Big-Endian) | mm | Native sine-wave amplitude (`0.0` to `335.0` mm, Default: `100.0`). |
+| `0x0013` – `0x0014` | `sine_freq_hz` | Float32 (Big-Endian) | Hz | Native sine-wave frequency (`0.0` to `10.0` Hz, Default: `0.25`). |
+| `0x0015` | `sine_cycles` | uint16 | Count | Number of sine cycles (`0` = continuous, Default: `0`). |
 
 ### 3.4 Input Registers (Word Read-Only — FC 0x04)
 
@@ -93,7 +98,7 @@ The controller implements a pure Modbus RTU slave driver (`main/drivers/modbus.h
         │                                   │── CRC-16 OK, update holding regs   │
         │◄─ FC 0x10 ACK (USB) ──────────────│                                    │
         │                                   │── guia.set_setpoint(&guia, sp) ───▶│ (portMUX lock)
-        │                                   │                                    │── step(&guia, 0.01f)
+        │                                   │                                    │── step(&guia, 0.001f)
         │                                   │                                    │   Control Blocks → ServoMotor
         │                                   │◄─ tel = guia.get_telemetry(&guia) ─│ (portMUX lock)
         │── FC 0x04 Read Telemetry (USB) ──▶│                                    │
@@ -113,7 +118,8 @@ The Python supervisory application communicates using `pymodbus.ModbusSerialClie
 | **Slave ID** | `1` | Modbus slave unit ID |
 
 ### Key Supervisory Capabilities
-- **Telemetry & Visualization**: Digital display cards (Position, Velocity, Duty, Setpoint), Dark/Light mode toggle, configurable plot buffer (`max_points`), and Clear Graphs button.
+- **Telemetry & Visualization**: Digital display cards (Position, Velocity, Duty, Setpoint), Dark/Light mode toggle, configurable plot buffer (`max_points`), Clear Graphs button, and `6`-decimal PID gain inputs.
+- **Polling & Coalescing**: `ModbusWorker` runs at **100 Hz** (`10 ms`), coalescing queued setpoints, reading `Input Registers` every cycle (`100 Hz`), and decimating `Holding` / `Discrete` / `Coils` reads every 5 cycles (`20 Hz`).
 - **Open-Loop Identification**: Configurable step PWM (`1.0%–100.0%`), mode selector (**Freio Ativo** vs **Parada Natural / Coast-to-Stop** with configurable cut position `50.0–536.0 mm`), automated $N$-curve sequential collection (with `MB_CMD_HOME` between runs), and CSV export (raw or normalized).
-- **Closed-Loop Sine Wave Trajectory**: Streams sinusoidal setpoints at 20 Hz (`center`, `amplitude`, `frequency`, `cycles`) clamped to `[0.0, 670.0] mm`.
+- **Closed-Loop Sine Wave Trajectory**: Sends `0x000F`–`0x0015` + `MB_CMD_SINE_START` (`6`) / `MB_CMD_SINE_STOP` (`7`) so the ESP32-S3 computes the sinusoidal trajectory natively at **1000 Hz** (`1 ms`) with zero USB-serial jitter.
 - **Auto-Reconnect**: `ModbusWorker` retries `client.connect()` every 2 seconds on serial disconnect while connected mode is active.

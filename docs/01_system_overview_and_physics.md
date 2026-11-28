@@ -85,6 +85,7 @@ Inside `guia_linear_t::step(self, dt)` (`main/maquina/guia_linear.c`), the close
 
 ## 4. Control Loop Specifications
 
-- **Control Loop Frequency**: `100 Hz` (`dt = 0.01 s`, stepped deterministically on Core 1 by `GuiaControl100Hz`). `guia_linear_t::step(self, dt)` is fully frequency-agnostic.
+- **Control Loop Frequency**: `1000 Hz` (`dt = 0.001 s`, `CONFIG_FREERTOS_HZ = 1000`, stepped deterministically on Core 1 by `GuiaControl1000Hz` / `app_control_task_core1`). `guia_linear_t::step(self, dt)` is fully frequency-agnostic.
+- **Native Sine-Wave Generator**: Computes $x_{\text{ref}}(t) = \text{clamp}(C + A \sin(2\pi f t), 0, 670)$ directly inside the `1000 Hz` (`1 ms`) loop when `sine_active` is enabled.
 - **Position Deadband**: $\pm 0.05\text{ mm}$ (resets integrator and sets motor effort to `0.0%` inside deadband).
 - **Actuator Saturation**: $[-100.0\%, +100.0\%]$ PWM duty cycle driven through `servo_motor_t` → `motor_t` → `pwm_t` (MCPWM 20 kHz).
