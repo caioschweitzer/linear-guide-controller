@@ -2,7 +2,9 @@
 
 ## 1. Protocol Overview
 
-The controller implements a pure Modbus RTU slave driver (`main/drivers/modbus.h/.c`) running over `main/hal/usart.h/.c` (ESP32-S3 **native USB Serial JTAG**, `115200 baud, 8N1`). The driver is completely decoupled from the application state machine and hardware GPIOs; `app_controller_t` polls it and synchronizes commands/telemetry.
+The controller implements a transport-agnostic Modbus slave contract (`main/drivers/modbus_if.h` + `main/drivers/modbus_regs.h`) with compile-time Dependency Injection via `main/Kconfig.projbuild` (`CONFIG_MODBUS_TRANSPORT_RTU` or `CONFIG_MODBUS_TRANSPORT_WIZ_TCP`). `app_controller_t` receives `modbus_if_t *` from `main/app/main.c` and operates identically over either:
+- **USB Serial RTU (`modbus_rtu_t`)**: Pure RTU slave over `main/hal/usart.h/.c` (ESP32-S3 native USB Serial JTAG, `115200 8N1`).
+- **WIZ550io Ethernet TCP (`modbus_tcp_t`)**: `espressif/esp-modbus` TCP slave (`port 502`) using an injected `esp_netif_t *` from `main/drivers/wiz_eth.h/.c` (`hal/spi.h/.c` + `hal/dio.h/.c`, static IP `192.168.1.100/24`).
 
 | Parameter | Configuration |
 | :--- | :--- |

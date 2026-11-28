@@ -11,7 +11,7 @@
 #include "botao.h"
 #include "led.h"
 #include "display.h"
-#include "modbus.h"
+#include "modbus_if.h"
 #include "guia_linear.h"
 
 #ifdef __cplusplus
@@ -31,6 +31,13 @@ extern "C" {
 #define APP_PIN_I2C_SDA         1
 #define APP_PIN_I2C_SCL         2
 #define APP_PIN_LED_STATUS      7
+#define APP_PIN_ETH_SCLK        18
+#define APP_PIN_ETH_MOSI        8
+#define APP_PIN_ETH_MISO        10
+#define APP_PIN_ETH_CS          21
+#define APP_PIN_ETH_RST         9
+#define APP_PIN_ETH_INT         17
+#define APP_ETH_SPI_CLOCK_MHZ   5
 
 #define APP_MOTOR_PWM_FREQ_HZ   20000
 #define APP_ENCODER_GLITCH_NS   1000
@@ -46,9 +53,9 @@ typedef enum {
 } app_state_t;
 
 typedef struct app_controller_s {
-    // Subsystems
+    // Subsystems (modbus injected via Dependency Injection)
     guia_linear_t guia;
-    modbus_t modbus;
+    modbus_if_t *modbus;
     display_t display;
     led_t led;
     botao_t btn_start;
@@ -77,7 +84,7 @@ typedef struct app_controller_s {
     void (*trigger_emergency)(struct app_controller_s *self);
 } app_controller_t;
 
-void app_controller_create(app_controller_t *self);
+void app_controller_create(app_controller_t *self, modbus_if_t *modbus);
 
 #ifdef __cplusplus
 }

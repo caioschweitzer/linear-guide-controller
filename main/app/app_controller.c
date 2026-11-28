@@ -76,7 +76,9 @@ static bool app_request_state_impl(app_controller_t *self, app_state_t new_state
             float ol_pwm = 100.0f;
             uint16_t ol_mode = GUIA_OPEN_LOOP_MODE_BRAKE;
             float ol_coast_pos = 400.0f;
-            self->modbus.get_open_loop_config(&self->modbus, &ol_pwm, &ol_mode, &ol_coast_pos);
+            if (self->modbus) {
+                self->modbus->get_open_loop_config(self->modbus->regs, &ol_pwm, &ol_mode, &ol_coast_pos);
+            }
             self->guia.start_open_loop(&self->guia, ol_pwm, ol_mode, ol_coast_pos);
             break;
         }
@@ -133,8 +135,10 @@ static void app_supervision_task_core0(void *pvParameters) {
     while (1) {
         uint32_t now_ms = millis();
 
-        // 1. Poll Modbus RTU frame over HAL USART (up to 2 ms non-blocking wait)
-        self->modbus.poll(&self->modbus, 2);
+        // 1. Poll Modbus slave (non-blocking / short wait)
+        if (self->modbus && self->modbus->poll) {
+            self->modbus->poll(self->modbus->ctx, 2);
+        }
 
         // 2. Hardware emergency is debounced (10 ms) and latched by Core 1 control loop
 
@@ -157,7 +161,7 @@ static void app_supervision_task_core0(void *pvParameters) {
         }
 
         // 4. Process Modbus commands and remote coils
-        uint16_t cmd = self->modbus.pop_command(&self->modbus);
+        uint16_t cmd = self->modbus ? self->modbus->pop_command(self->modbus->regs) : MB_CMD_NONE;
         if (cmd == MB_CMD_START) {
             self->request_state(self, APP_STATE_MOVING);
         } else if (cmd == MB_CMD_STOP || cmd == MB_CMD_RESET) {
@@ -171,7 +175,7 @@ static void app_supervision_task_core0(void *pvParameters) {
                 (app_state_t)atomic_load(&self->state) != APP_STATE_EMERGENCY) {
                 float center = 250.0f, amp = 100.0f, freq = 0.25f;
                 uint16_t cycles = 0;
-                self->modbus.get_sine_config(&self->modbus, &center, &amp, &freq, &cycles);
+                self->modbus->get_sine_config(self->modbus->regs, &center, &amp, &freq, &cycles);
                 atomic_store(&self->state, (uint16_t)APP_STATE_MOVING);
                 self->guia.start_sine(&self->guia, center, amp, freq, cycles);
             }
@@ -181,28 +185,30 @@ static void app_supervision_task_core0(void *pvParameters) {
             self->trigger_emergency(self);
         }
 
-        if (self->modbus.pop_remote_emergency(&self->modbus)) {
+        if (self->modbus && self->modbus->pop_remote_emergency(self->modbus->regs)) {
             self->trigger_emergency(self);
         }
-        if (self->modbus.pop_remote_start(&self->modbus)) {
+        if (self->modbus && self->modbus->pop_remote_start(self->modbus->regs)) {
             self->request_state(self, APP_STATE_MOVING);
         }
 
         // 5. Forward setpoint (when native sine generator is inactive) and PID gains from Modbus to GuiaLinear
         guia_telemetry_t pre_tel = self->guia.get_telemetry(&self->guia);
-        if (!pre_tel.sine_active) {
-            float sp = self->modbus.get_setpoint(&self->modbus);
-            self->guia.set_setpoint(&self->guia, sp);
-        } else {
-            self->modbus.set_setpoint_readback(&self->modbus, pre_tel.setpoint_mm);
-        }
+        if (self->modbus) {
+            if (!pre_tel.sine_active) {
+                float sp = self->modbus->get_setpoint(self->modbus->regs);
+                self->guia.set_setpoint(&self->guia, sp);
+            } else {
+                self->modbus->set_setpoint_readback(self->modbus->regs, pre_tel.setpoint_mm);
+            }
 
-        float kp = self->guia.kp;
-        float ki = self->guia.ki;
-        float kd = self->guia.kd;
-        self->modbus.get_pid_gains(&self->modbus, &kp, &ki, &kd);
-        if (kp != self->guia.kp || ki != self->guia.ki || kd != self->guia.kd) {
-            self->guia.set_pid_gains(&self->guia, kp, ki, kd);
+            float kp = self->guia.kp;
+            float ki = self->guia.ki;
+            float kd = self->guia.kd;
+            self->modbus->get_pid_gains(self->modbus->regs, &kp, &ki, &kd);
+            if (kp != self->guia.kp || ki != self->guia.ki || kd != self->guia.kd) {
+                self->guia.set_pid_gains(&self->guia, kp, ki, kd);
+            }
         }
 
         // 6. Read telemetry from GuiaLinear and sync autonomous routine completion (HOMING / OPEN_LOOP)
@@ -232,17 +238,19 @@ static void app_supervision_task_core0(void *pvParameters) {
         if (self->btn_safety_enable.is_pressed(&self->btn_safety_enable)) discrete_bits |= (1U << 2);
         if (tel.is_home_pressed)                                      discrete_bits |= (1U << 3);
 
-        self->modbus.set_telemetry(&self->modbus, tel.position_mm, tel.velocity_mm_s,
-                                   tel.effort_pct, (uint16_t)state, discrete_bits, self->led.state);
+        if (self->modbus) {
+            self->modbus->set_telemetry(self->modbus->regs, tel.position_mm, tel.velocity_mm_s,
+                                        tel.effort_pct, (uint16_t)state, discrete_bits, self->led.state);
 
-        uint16_t b_idx = self->modbus.get_burst_read_index(&self->modbus);
-        uint16_t b_status = 0;
-        uint16_t b_count = 0;
-        guia_burst_sample_t b_sample = {0};
-        self->guia.get_burst_sample(&self->guia, b_idx, &b_status, &b_count, &b_sample);
-        self->modbus.set_burst_sample(&self->modbus, b_status, b_count,
-                                      b_sample.time_ms, b_sample.position_mm,
-                                      b_sample.velocity_mm_s, b_sample.duty_pct);
+            uint16_t b_idx = self->modbus->get_burst_read_index(self->modbus->regs);
+            uint16_t b_status = 0;
+            uint16_t b_count = 0;
+            guia_burst_sample_t b_sample = {0};
+            self->guia.get_burst_sample(&self->guia, b_idx, &b_status, &b_count, &b_sample);
+            self->modbus->set_burst_sample(self->modbus->regs, b_status, b_count,
+                                           b_sample.time_ms, b_sample.position_mm,
+                                           b_sample.velocity_mm_s, b_sample.duty_pct);
+        }
 
         // 9. Refresh 16x2 I2C LCD Display at 2 Hz (every 500 ms)
         if ((now_ms - self->last_lcd_refresh_ms) >= 500) {
@@ -264,7 +272,9 @@ static esp_err_t app_controller_init_impl(app_controller_t *self) {
     self->led.init(&self->led);
     self->display.init(&self->display);
     self->guia.init(&self->guia);
-    self->modbus.init(&self->modbus);
+    if (self->modbus && self->modbus->init) {
+        self->modbus->init(self->modbus->ctx);
+    }
 
     self->btn_emergency.attach_isr(&self->btn_emergency, app_emergency_isr, self);
 
@@ -306,9 +316,11 @@ static void app_controller_start_impl(app_controller_t *self) {
     );
 }
 
-void app_controller_create(app_controller_t *self) {
+void app_controller_create(app_controller_t *self, modbus_if_t *modbus) {
     if (!self) return;
     memset(self, 0, sizeof(*self));
+
+    self->modbus = modbus;
 
     // Level 3 Machine: GuiaLinear
     guia_linear_create(
@@ -324,7 +336,6 @@ void app_controller_create(app_controller_t *self) {
     botao_create(&self->btn_safety_enable, APP_PIN_SAFETY_ENABLE, true, DIO_PULL_DOWN, DIO_INTR_NONE);
     led_create(&self->led, APP_PIN_LED_STATUS);
     display_create(&self->display, APP_PIN_I2C_SDA, APP_PIN_I2C_SCL, APP_LCD_I2C_ADDR, APP_LCD_I2C_FREQ_HZ);
-    modbus_create(&self->modbus, MB_DEFAULT_SLAVE_ADDR, MB_DEFAULT_BAUDRATE);
 
     atomic_init(&self->state, (uint16_t)APP_STATE_IDLE);
 

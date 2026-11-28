@@ -6,12 +6,16 @@ idf_component_register(
         "hal/timer.c"
         "hal/i2c.c"
         "hal/usart.c"
+        "hal/spi.c"
         "drivers/motor.c"
         "drivers/encoder.c"
         "drivers/botao.c"
         "drivers/led.c"
         "drivers/display.c"
-        "drivers/modbus.c"
+        "drivers/wiz_eth.c"
+        "drivers/modbus_regs.c"
+        "drivers/modbus_rtu.c"
+        "drivers/modbus_tcp.c"
         "blocos/control_blocks.c"
         "maquina/servo_motor.c"
         "maquina/guia_linear.c"
@@ -32,6 +36,12 @@ idf_component_register(
         esp_driver_i2c
         esp_driver_uart
         esp_driver_usb_serial_jtag
+        esp_driver_spi
+        esp_eth
+        esp_netif
+        esp_event
         esp_timer
         log
+        espressif__esp-modbus
+        espressif__w5500
 )

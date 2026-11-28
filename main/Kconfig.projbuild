@@ -1,0 +1,40 @@
+menu "Linear Guide Controller Configuration"
+
+    choice MODBUS_TRANSPORT
+        prompt "Modbus Slave Transport"
+        default MODBUS_TRANSPORT_RTU
+        help
+            Select the physical and protocol transport for the Modbus slave.
+
+        config MODBUS_TRANSPORT_RTU
+            bool "USB Serial JTAG (Modbus RTU)"
+            help
+                Uses ESP32-S3 native USB Serial JTAG at 115200 8N1.
+
+        config MODBUS_TRANSPORT_WIZ_TCP
+            bool "WIZ550io W5500 Ethernet (Modbus TCP)"
+            help
+                Uses external WIZ550io (W5500) over SPI2 with static IPv4 and Modbus TCP port 502.
+    endchoice
+
+    config WIZ_ETH_STATIC_IP
+        string "WIZ550io Static IP Address"
+        default "192.168.1.100"
+        depends on MODBUS_TRANSPORT_WIZ_TCP
+
+    config WIZ_ETH_STATIC_NETMASK
+        string "WIZ550io Static Netmask"
+        default "255.255.255.0"
+        depends on MODBUS_TRANSPORT_WIZ_TCP
+
+    config WIZ_ETH_STATIC_GW
+        string "WIZ550io Static Gateway"
+        default "192.168.1.1"
+        depends on MODBUS_TRANSPORT_WIZ_TCP
+
+    config MODBUS_TCP_PORT
+        int "Modbus TCP Port"
+        default 502
+        depends on MODBUS_TRANSPORT_WIZ_TCP
+
+endmenu

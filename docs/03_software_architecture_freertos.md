@@ -29,15 +29,15 @@ The firmware is structured into **4 strict abstraction layers** plus a dedicated
 └──────────────┬────────────────┬────────────┘            │
                │                │                         │
 ┌──────────────▼────────────────▼─────────────────────────▼───────────────────┐
-│ LEVEL 2: DRIVERS (main/drivers/)                                            │
-│   motor_t   encoder_t   botao_t   led_t   display_t   modbus_t              │
-│   (Pure device/protocol drivers operating strictly via Level 1 HAL)         │
-└──────┬──────────┬──────────┬────────┬─────────┬────────────┬────────────────┘
-       │          │          │        │         │            │
-┌──────▼──────────▼──────────▼────────▼─────────▼────────────▼────────────────┐
-│ LEVEL 1: HAL (main/hal/) — Pure ESP-IDF v6.0 (ESP32-S3)                     │
-│   pwm_t   pcnt_t   dio_t   i2c_t   usart_t   timer (millis/micros/delay_us) │
-└─────────────────────────────────────────────────────────────────────────────┘
+ │ LEVEL 2: DRIVERS (main/drivers/)                                            │
+ │   motor_t  encoder_t  botao_t  led_t  display_t  wiz_eth_t                  │
+ │   modbus_if_t ◄── modbus_rtu_t (usart_t) | modbus_tcp_t (netif + esp-modbus)│
+ └──────┬──────────┬──────────┬────────┬─────────┬────────────┬────────────────┘
+        │          │          │        │         │            │
+ ┌──────▼──────────▼──────────▼────────▼─────────▼────────────▼────────────────┐
+ │ LEVEL 1: HAL (main/hal/) — Pure ESP-IDF v6.0 (ESP32-S3)                     │
+ │   pwm_t  pcnt_t  dio_t  i2c_t  usart_t  spi_t  timer (millis/micros/delay)  │
+ └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Class & Struct Composition Relationships (Padrão A)
@@ -52,7 +52,9 @@ app_controller_t (Nível 4)
  │    │    └── encoder: encoder_t (Nível 2) ──► pcnt: pcnt_t (Nível 1)
  │    ├── sensor_home: botao_t (Nível 2) ──► dio: dio_t (Nível 1)
  │    └── blocks: blk_derivative_t, blk_ema_t, blk_integrator_t (main/blocos/)
- ├── modbus: modbus_t (Nível 2) ──► usart: usart_t (Nível 1)
+ ├── modbus: modbus_if_t* (Nível 2 — Injected via Kconfig: modbus_rtu_t | modbus_tcp_t)
+ │    ├── modbus_rtu_t ──► usart: usart_t (Nível 1) + mb_reg_bank_t
+ │    └── modbus_tcp_t ──► esp_netif_t* (from wiz_eth_t: spi_t + dio_t) + mb_reg_bank_t
  ├── display: display_t (Nível 2) ──► i2c: i2c_t (Nível 1)
  ├── led: led_t (Nível 2) ──► dio: dio_t (Nível 1)
  └── btn_start, btn_emergency, btn_safety_enable: botao_t (Nível 2) ──► dio: dio_t (Nível 1)

@@ -1,11 +1,8 @@
-#ifndef MODBUS_H
-#define MODBUS_H
+#ifndef DRIVER_MODBUS_REGS_H
+#define DRIVER_MODBUS_REGS_H
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <stddef.h>
-#include "esp_err.h"
-#include "usart.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +10,7 @@ extern "C" {
 
 #define MB_DEFAULT_SLAVE_ADDR      1
 #define MB_DEFAULT_BAUDRATE        115200
+#define MB_DEFAULT_TCP_PORT        502
 
 // Modbus Command Register Flags
 #define MB_CMD_NONE                0
@@ -76,39 +74,33 @@ typedef struct {
     uint16_t sample_duty_lo;         // 0x0010 Float32 LSW
 } mb_input_regs_t;
 
-typedef struct modbus_s {
-    usart_t usart;
-    uint8_t slave_id;
+typedef struct {
     mb_holding_regs_t holding;
     mb_input_regs_t input;
     uint8_t discrete_inputs;
     uint8_t coils;
+} mb_reg_bank_t;
 
-    uint8_t rx_buf[256];
-    uint8_t tx_buf[256];
-    size_t rx_len;
-    bool is_initialized;
+void mb_float_to_regs(float src, uint16_t *hi, uint16_t *lo);
+float mb_regs_to_float(uint16_t hi, uint16_t lo);
 
-    // Object methods (Padrão A)
-    esp_err_t (*init)(struct modbus_s *self);
-    bool (*poll)(struct modbus_s *self, uint32_t timeout_ms);
-    uint16_t (*pop_command)(struct modbus_s *self);
-    bool (*pop_remote_emergency)(struct modbus_s *self);
-    bool (*pop_remote_start)(struct modbus_s *self);
-    float (*get_setpoint)(struct modbus_s *self);
-    void (*get_pid_gains)(struct modbus_s *self, float *kp, float *ki, float *kd);
-    void (*get_open_loop_config)(struct modbus_s *self, float *pwm_pct, uint16_t *mode, float *coast_pos_mm);
-    void (*get_sine_config)(struct modbus_s *self, float *center_mm, float *amp_mm, float *freq_hz, uint16_t *cycles);
-    void (*set_setpoint_readback)(struct modbus_s *self, float setpoint_mm);
-    uint16_t (*get_burst_read_index)(struct modbus_s *self);
-    void (*set_telemetry)(struct modbus_s *self, float pos_mm, float vel_mm_s, float duty_pct, uint16_t state, uint8_t discrete_bits, bool led_on);
-    void (*set_burst_sample)(struct modbus_s *self, uint16_t status, uint16_t count, uint32_t time_ms, float pos_mm, float vel_mm_s, float duty_pct);
-} modbus_t;
-
-void modbus_create(modbus_t *self, uint8_t slave_id, uint32_t baudrate);
+void mb_reg_bank_init(mb_reg_bank_t *bank);
+uint16_t mb_reg_bank_pop_command(void *ctx);
+bool mb_reg_bank_pop_remote_emergency(void *ctx);
+bool mb_reg_bank_pop_remote_start(void *ctx);
+float mb_reg_bank_get_setpoint(void *ctx);
+void mb_reg_bank_get_pid_gains(void *ctx, float *kp, float *ki, float *kd);
+void mb_reg_bank_get_open_loop_config(void *ctx, float *pwm_pct, uint16_t *mode, float *coast_pos_mm);
+void mb_reg_bank_get_sine_config(void *ctx, float *center_mm, float *amp_mm, float *freq_hz, uint16_t *cycles);
+void mb_reg_bank_set_setpoint_readback(void *ctx, float setpoint_mm);
+uint16_t mb_reg_bank_get_burst_read_index(void *ctx);
+void mb_reg_bank_set_telemetry(void *ctx, float pos_mm, float vel_mm_s, float duty_pct,
+                               uint16_t state, uint8_t discrete_bits, bool led_on);
+void mb_reg_bank_set_burst_sample(void *ctx, uint16_t status, uint16_t count,
+                                  uint32_t time_ms, float pos_mm, float vel_mm_s, float duty_pct);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // MODBUS_H
+#endif // DRIVER_MODBUS_REGS_H
