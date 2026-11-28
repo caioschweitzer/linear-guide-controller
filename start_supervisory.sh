@@ -49,6 +49,25 @@ if [ -z "$QT_QPA_PLATFORM" ] && [ -n "$WAYLAND_DISPLAY" ]; then
     export QT_QPA_PLATFORM="wayland;xcb"
 fi
 
+# ==============================================================================
+# Verificação de Portas Seriais USB (Modbus RTU via USART USB)
+# ==============================================================================
+echo "🔌 Verificando portas seriais USB disponíveis..."
+SERIAL_PORTS=$(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || true)
+if [ -n "$SERIAL_PORTS" ]; then
+    echo "✅ Porta(s) serial(is) detectada(s):"
+    for p in $SERIAL_PORTS; do
+        if [ -r "$p" ] && [ -w "$p" ]; then
+            echo "   - $p (Leitura/Escrita OK)"
+        else
+            echo "   - $p (⚠️ Sem permissão de leitura/escrita. Execute: sudo usermod -aG dialout $USER)"
+        fi
+    done
+else
+    echo "ℹ️ Nenhuma porta /dev/ttyUSB* ou /dev/ttyACM* encontrada no momento."
+    echo "   Conecte o cabo USB-C do ESP32 ao computador para estabelecer a conexão Modbus RTU."
+fi
+
 echo "🚀 Iniciando Supervisório da Guia Linear..."
 echo "🐍 Python: $PYTHON_EXEC"
 echo "📂 Diretório: $SCRIPT_DIR"
