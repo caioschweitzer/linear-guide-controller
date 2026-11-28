@@ -11,7 +11,7 @@ The ESP32-S3 contains two Xtensa LX7 32-bit cores. To prevent serial communicati
  │    (I/O, Comm & User Interface)   │   │    (Deterministic Control Loop)   │
  ├───────────────────────────────────┤   ├───────────────────────────────────┤
  │ • Modbus Slave Task (P4, 4096B)   │   │ • Control Loop Task (P10, 4096B)  │
- │ • IHM LCD Display Task (P5, 3072B)│   │   - 100 Hz (10 ms) Period         │
+ │ • IHM LCD Display Task (P5, 3072B)│   │   - 1000 Hz (1 ms) Period         │
  │ • Start Debounce Task (P4, 2048B) │   │   - PCNT Encoder Hardware Read    │
  └───────────────────────────────────┘   │   - PID Calculation & MCPWM Drive │
                    │                     └───────────────────────────────────┘
@@ -19,8 +19,9 @@ The ESP32-S3 contains two Xtensa LX7 32-bit cores. To prevent serial communicati
                    ▼                                       │ Direct Notification
         ┌─────────────────────┐                   ┌──────────────────────────┐
         │  g_system_mutex     │                   │ GPIO 12 Emergency ISR    │
-        │ (Mutex-Protected)   │                   │ (IRAM-Resident, < 1 µs)  │
-        └─────────────────────┘                   └──────────────────────────┘
+        │ (Mutex-Protected)   │                   │ + HW Glitch Filter       │
+        └─────────────────────┘                   │ + 10 ms Debounce (Core 1)│
+                                                  └──────────────────────────┘
 ```
 
 ---
@@ -72,7 +73,7 @@ The system operates across five distinct operational states:
 
 ### 3.1 State Transition Rules & Safety Guards
 1. **IDLE $\leftrightarrow$ MOVING**: Allowed only if no active Emergency condition exists (`gpio_safety_is_emergency_active() == false`). The physical Start button (`GPIO 11`, 50 ms debounce) toggles between `IDLE` and `MOVING`.
-2. **ANY $\rightarrow$ EMERGENCY**: Instantaneous transition. Disables PWM output (`motor_set_effort(0.0)`) and de-asserts motor enable pin (`GPIO 13`).
+2. **ANY $\rightarrow$ EMERGENCY**: Hardware E-Stop (`GPIO 12`) uses ESP32-S3 hardware pin glitch filtering plus `10 ms` continuous `HIGH` confirmation on Core 1 (`1000 Hz`) before disabling PWM output (`motor_set_effort(0.0)`), de-asserting motor enable (`GPIO 13`), and latching `MACHINE_STATE_EMERGENCY`. Software/Modbus emergency (`CMD_SIMULATE_EMERGENCY` / Coil `1`) transitions immediately.
 3. **EMERGENCY Lockout**: When in `EMERGENCY`, all movement commands (`START` / `HOME` / `OPEN_LOOP_TEST`) are rejected.
 4. **Level-Checked Safe Reset**: Transitioning out of `EMERGENCY` back to `IDLE` via `shared_data_request_state_change(MACHINE_STATE_IDLE)` requires that the physical E-stop button (`GPIO 12`) has been physically released (`LOW` level in Active-HIGH logic).
 5. **IDLE $\rightarrow$ HOMING**: Drives motor at `-60.0%` effort until `GPIO_HOME_PIN` (`GPIO 37`) goes `HIGH` (`!= 0`), then brakes, zeroes encoder/kinematics, and returns to `IDLE`.
@@ -86,7 +87,7 @@ The system operates across five distinct operational states:
 
 | Task Name | Core | Priority | Stack Size | Responsibilities |
 | :--- | :--- | :--- | :--- | :--- |
-| `ControlLoopTask` | Core 1 | 10 (Highest) | 4096 Bytes | 100 Hz PID / Open-Loop / Homing regulation & motor MCPWM drive |
-| `IHMDisplayTask` | Core 0 | 5 | 3072 Bytes | 10 Hz LCD display refresh & status LED blinking |
-| `ModbusSlaveTask` | Core 0 | 4 | 4096 Bytes | Modbus TCP (W5500 Ethernet) event processing & register sync |
+| `ControlLoopTask` | Core 1 | 10 (Highest) | 4096 Bytes | 1000 Hz (1 ms) PID / Native Sine / Open-Loop / Homing regulation, 10 ms E-Stop debounce & MCPWM drive |
+| `IHMDisplayTask` | Core 0 | 5 | 3072 Bytes | LCD display refresh (diff-only, 10 ms I2C timeout, auto bus reset/reconnect) & status LED blinking |
+| `ModbusSlaveTask` | Core 0 | 4 | 4096 Bytes | Modbus TCP (W5500 Ethernet) event processing & 5 ms register sync |
 | `StartDebounceTask`| Core 0 | 4 | 2048 Bytes | 50 ms debounced monitoring of physical Start button (`IDLE <-> MOVING` toggle) |

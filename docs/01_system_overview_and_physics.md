@@ -71,7 +71,7 @@ graph LR
 
     subgraph ESP32-S3 Microcontroller
         MB_Task[Core 0: Modbus TCP & IHM Task]
-        PID[Core 1: 100 Hz PID Control Task]
+        PID[Core 1: 1000 Hz PID Control Task]
         EMA[Velocity EMA Filter]
     end
 
@@ -109,7 +109,7 @@ $$\text{Position (mm)}: x(t) = C(t) \times K_{\text{scale}}$$
 
 ### 3.2 Velocity Estimation & Differential Derivative
 
-The instantaneous velocity $v_{\text{raw}}(t)$ is derived via first-order numerical differentiation over the 100 Hz control tick period ($\Delta t = 0.010\text{ s}$):
+The instantaneous velocity $v_{\text{raw}}(t)$ is derived via first-order numerical differentiation over the 1000 Hz control tick period ($\Delta t = 0.001\text{ s}$):
 
 $$v_{\text{raw}}(k) = \frac{x(k) - x(k-1)}{\Delta t}$$
 
@@ -138,6 +138,6 @@ $$x_{\text{fixed}} = \text{round}(x(t) \times 1000.0)$$
 
 ## 5. Control Loop Specifications
 
-- **Control Loop Frequency**: 100 Hz (10 ms period, executed on Core 1).
+- **Control Loop Frequency**: 1000 Hz (1 ms period, executed on Core 1 with `CONFIG_FREERTOS_HZ=1000`).
 - **Position Deadband**: $\pm 0.1\text{ mm}$ (when $|x_{\text{setpoint}} - x(t)| \le 0.1\text{ mm}$, motor effort is forced to $0.0\%$).
 - **Maximum PWM Output**: $\pm 100.0\%$ duty cycle driven via ESP32-S3 MCPWM peripheral.

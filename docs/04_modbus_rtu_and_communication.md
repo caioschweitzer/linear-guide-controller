@@ -77,14 +77,18 @@ The WIZ550io module connects to the ESP32-S3 via the SPI2 (VSPI) bus:
 | Address | Parameter | Format | Unit / Values | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x0000` – `0x0001` | `position_setpoint` | Float32 (Big-Endian) | mm | Target linear position setpoint (`0.0` to `670.0` mm). |
-| `0x0002` | `command` | uint16 | Enumerated | `1` = START, `2` = STOP, `3` = RESET, `4` = HOME, `5` = OPEN_LOOP_TEST, `99` = EMERGENCY |
-| `0x0003` – `0x0004` | `kp` | Float32 (Big-Endian) | Dimensionless | Proportional Gain $K_p$ (Default: `2.0`). |
-| `0x0005` – `0x0006` | `ki` | Float32 (Big-Endian) | 1/s | Integral Gain $K_i$ (Default: `0.5`). |
-| `0x0007` – `0x0008` | `kd` | Float32 (Big-Endian) | s | Derivative Gain $K_d$ (Default: `0.05`). |
+| `0x0002` | `command` | uint16 | Enumerated | `1` = START, `2` = STOP, `3` = RESET, `4` = HOME, `5` = OPEN_LOOP_TEST, `6` = SINE_START, `7` = SINE_STOP, `99` = EMERGENCY |
+| `0x0003` – `0x0004` | `kp` | Float32 (Big-Endian) | Dimensionless | Proportional Gain $K_p$ (Default: `2.0`, 6 decimal places in UI). |
+| `0x0005` – `0x0006` | `ki` | Float32 (Big-Endian) | 1/s | Integral Gain $K_i$ (Default: `0.5`, 6 decimal places in UI). |
+| `0x0007` – `0x0008` | `kd` | Float32 (Big-Endian) | s | Derivative Gain $K_d$ (Default: `0.05`, 6 decimal places in UI). |
 | `0x0009` | `burst_read_index` | uint16 | `0` – `824` | Sample index to expose in burst Input Registers (`0x0009`–`0x0010`). |
 | `0x000A` – `0x000B` | `open_loop_pwm` | Float32 (Big-Endian) | % | Open-loop step PWM level (`1.0` to `100.0 %`, Default: `100.0`). |
 | `0x000C` | `open_loop_mode` | uint16 | Enumerated | `0` = Active Brake (`536 mm`), `1` = Coast-to-Stop (Default: `0`). |
 | `0x000D` – `0x000E` | `open_loop_coast_pos_mm` | Float32 (Big-Endian) | mm | Step-down to `0%` threshold in Coast mode (`50.0` to `536.0` mm, Default: `400.0`). |
+| `0x000F` – `0x0010` | `sine_center_mm` | Float32 (Big-Endian) | mm | Native sine-wave center position (`0.0` to `670.0` mm, Default: `250.0`). |
+| `0x0011` – `0x0012` | `sine_amp_mm` | Float32 (Big-Endian) | mm | Native sine-wave amplitude (`0.0` to `335.0` mm, Default: `100.0`). |
+| `0x0013` – `0x0014` | `sine_freq_hz` | Float32 (Big-Endian) | Hz | Native sine-wave frequency (`0.0` to `10.0` Hz, Default: `0.25`). |
+| `0x0015` | `sine_cycles` | uint16 | Count | Number of sine cycles (`0` = continuous, Default: `0`). |
 
 ### 3.4 Input Registers (Word Read-Only — FC 0x04)
 
@@ -154,7 +158,9 @@ The Python supervisory application (`tools/supervisory/`) was migrated from `pym
 ### 5.2 Key Supervisory Capabilities
 - **Telemetry & Visualization**: Digital display cards (Position, Velocity, Duty, Setpoint), Dark/Light mode toggle, configurable plot buffer (`max_points`), and Clear Graphs button.
 - **Open-Loop Identification**: Configurable step PWM (`1.0%–100.0%`), mode selector (**Freio Ativo** vs **Parada Natural / Coast-to-Stop** with configurable cut position `50.0–536.0 mm`), automated $N$-curve sequential collection (with `CMD_HOME` between runs), and CSV export (raw or normalized).
-- **Closed-Loop Sine Wave Trajectory**: Generates and streams sinusoidal setpoints at 20 Hz (`center`, `amplitude`, `frequency`, `cycles`) clamped to `[0.0, 670.0] mm`.
+- **Telemetry Polling**: `ModbusWorker` polls `Input Registers` and `Holding Registers` at **100 Hz** (10 ms), while `Discrete Inputs` and `Coils` are sampled every 5 cycles (**20 Hz**).
+- **Closed-Loop Sine Wave Trajectory**: Configured via `0x000F`–`0x0015` + `CMD_SINE_START` (`6`) / `CMD_SINE_STOP` (`7`) and computed natively on the ESP32-S3 at **1000 Hz** (`1 ms`), with live setpoint mirrored back to `0x0000`–`0x0001`.
+- **PID Gain Precision**: `Kp`, `Ki`, and `Kd` spinboxes support **6 decimal places** in the UI (`Float32` over Modbus).
 
 ### 5.2 Auto-Reconnect Behaviour
 
