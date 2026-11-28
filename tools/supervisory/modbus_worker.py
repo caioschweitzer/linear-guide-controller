@@ -41,7 +41,7 @@ class ModbusWorker(QThread):
         self.host: str = "192.168.1.100"
         self.port: int = 502
         self.slave_id: int = 1
-        self.poll_interval_sec: float = 0.05  # 20Hz polling interval (50ms)
+        self.poll_interval_sec: float = 0.01  # 100Hz polling interval (10ms)
         self.reconnect_interval_sec: float = 2.0  # Retry connection every 2 seconds
 
         self._running: bool = False
@@ -53,6 +53,14 @@ class ModbusWorker(QThread):
         self._last_burst_status: int = 0
         self._is_downloading_burst: bool = False
         self._last_open_loop_pwm: float = 100.0
+        self._poll_cycle: int = 0
+        self._cached_slow_telemetry: Dict[str, Any] = {
+            "estop_button": False,
+            "start_button": False,
+            "safety_enable": False,
+            "home_sensor": False,
+            "led_status": False,
+        }
 
     def set_connection_params(self, host: str = "192.168.1.100", port: int = 502, slave_id: int = 1):
         self.host = host
@@ -91,6 +99,18 @@ class ModbusWorker(QThread):
 
     def queue_pid_gains(self, kp: float, ki: float, kd: float):
         self._command_queue.put({"action": "WRITE_PID", "kp": kp, "ki": ki, "kd": kd})
+
+    def queue_sine_start(self, center_mm: float, amp_mm: float, freq_hz: float, cycles: int = 0):
+        self._command_queue.put({
+            "action": "SINE_START",
+            "center": float(center_mm),
+            "amp": float(amp_mm),
+            "freq": float(freq_hz),
+            "cycles": max(0, int(cycles)),
+        })
+
+    def queue_sine_stop(self):
+        self._command_queue.put({"action": "SINE_STOP"})
 
     def stop_thread(self):
         self._running = False
@@ -151,6 +171,11 @@ class ModbusWorker(QThread):
                     self._do_write_command(5)
                 elif action == "WRITE_PID" and self._connected:
                     self._do_write_pid(cmd["kp"], cmd["ki"], cmd["kd"])
+                elif action == "SINE_START" and self._connected:
+                    self._do_write_sine_params(cmd["center"], cmd["amp"], cmd["freq"], cmd["cycles"])
+                    self._do_write_command(6)
+                elif action == "SINE_STOP" and self._connected:
+                    self._do_write_command(7)
             except queue.Empty:
                 break
             except Exception as e:
@@ -264,7 +289,22 @@ class ModbusWorker(QThread):
         if hasattr(res, "isError") and res.isError():
             self.log_message.emit("Failed to update PID gains via Modbus.")
         else:
-            self.log_message.emit(f"Updated PID Gains -> Kp: {kp:.3f}, Ki: {ki:.3f}, Kd: {kd:.4f}")
+            self.log_message.emit(f"Updated PID Gains -> Kp: {kp:.6f}, Ki: {ki:.6f}, Kd: {kd:.6f}")
+
+    def _do_write_sine_params(self, center_mm: float, amp_mm: float, freq_hz: float, cycles: int):
+        c_hi, c_lo = float_to_registers(center_mm)
+        a_hi, a_lo = float_to_registers(amp_mm)
+        f_hi, f_lo = float_to_registers(freq_hz)
+        cyc = max(0, min(65535, int(cycles)))
+        payload = [c_hi, c_lo, a_hi, a_lo, f_hi, f_lo, cyc]
+
+        res = self._client.write_registers(address=0x000F, values=payload, slave=self.slave_id)
+        if hasattr(res, "isError") and res.isError():
+            self.log_message.emit("Failed to write native sine parameters via Modbus.")
+        else:
+            self.log_message.emit(
+                f"Native Sine Params -> Center: {center_mm:.1f} mm, Amp: {amp_mm:.1f} mm, Freq: {freq_hz:.2f} Hz, Cycles: {cyc}"
+            )
 
     def _do_download_burst_buffer(self, count: int):
         if not self._client or not self._connected or count <= 0:
@@ -331,21 +371,21 @@ class ModbusWorker(QThread):
             ki = registers_to_float(res_hold.registers[5], res_hold.registers[6])
             kd = registers_to_float(res_hold.registers[7], res_hold.registers[8])
 
-        # 3. Read Discrete Inputs 0x0000 (4 bits)
-        res_disc = self._client.read_discrete_inputs(address=0x0000, count=4, slave=self.slave_id)
-        estop_btn, start_btn, safety_enable, home_sensor = False, False, False, False
-        if not (hasattr(res_disc, "isError") and res_disc.isError()):
-            bits = res_disc.bits
-            estop_btn = bits[0] if len(bits) > 0 else False
-            start_btn = bits[1] if len(bits) > 1 else False
-            safety_enable = bits[2] if len(bits) > 2 else False
-            home_sensor = bits[3] if len(bits) > 3 else False
+        # 3 & 4. Read Discrete Inputs and Coils every 5 cycles (~20 Hz)
+        if (self._poll_cycle % 5) == 0:
+            res_disc = self._client.read_discrete_inputs(address=0x0000, count=4, slave=self.slave_id)
+            if not (hasattr(res_disc, "isError") and res_disc.isError()):
+                bits = res_disc.bits
+                self._cached_slow_telemetry["estop_button"] = bits[0] if len(bits) > 0 else False
+                self._cached_slow_telemetry["start_button"] = bits[1] if len(bits) > 1 else False
+                self._cached_slow_telemetry["safety_enable"] = bits[2] if len(bits) > 2 else False
+                self._cached_slow_telemetry["home_sensor"] = bits[3] if len(bits) > 3 else False
 
-        # 4. Read Coils 0x0000 (1 bit for Status LED)
-        res_coils = self._client.read_coils(address=0x0000, count=1, slave=self.slave_id)
-        led_status = False
-        if not (hasattr(res_coils, "isError") and res_coils.isError()):
-            led_status = res_coils.bits[0] if len(res_coils.bits) > 0 else False
+            res_coils = self._client.read_coils(address=0x0000, count=1, slave=self.slave_id)
+            if not (hasattr(res_coils, "isError") and res_coils.isError()):
+                self._cached_slow_telemetry["led_status"] = res_coils.bits[0] if len(res_coils.bits) > 0 else False
+
+        self._poll_cycle += 1
 
         return {
             "timestamp": time.time(),
@@ -354,11 +394,11 @@ class ModbusWorker(QThread):
             "current_velocity": vel,
             "duty_cycle": duty,
             "machine_state": state,
-            "estop_button": estop_btn,
-            "start_button": start_btn,
-            "safety_enable": safety_enable,
-            "home_sensor": home_sensor,
-            "led_status": led_status,
+            "estop_button": self._cached_slow_telemetry["estop_button"],
+            "start_button": self._cached_slow_telemetry["start_button"],
+            "safety_enable": self._cached_slow_telemetry["safety_enable"],
+            "home_sensor": self._cached_slow_telemetry["home_sensor"],
+            "led_status": self._cached_slow_telemetry["led_status"],
             "kp": kp,
             "ki": ki,
             "kd": kd,

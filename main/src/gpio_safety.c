@@ -3,6 +3,7 @@
 
 #ifndef HOST_TEST
 #include "driver/gpio.h"
+#include "driver/gpio_filter.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -21,23 +22,29 @@ void gpio_safety_set_control_task_handle(TaskHandle_t task_handle) {
 // Emergency ISR running directly from IRAM for minimum latency
 static void IRAM_ATTR gpio12_emergency_isr(void *arg) {
 #ifndef HOST_TEST
-    // Glitch rejection: Ignore transient crosstalk pulses (e.g. from GPIO 13 toggling)
-    // Only enforce hardware level check if triggered by physical interrupt (arg != NULL)
-    if (arg != NULL && gpio_get_level(GPIO_EMERGENCY_PIN) == 0) {
+    if (arg != NULL) {
+        // Hardware interrupt: reject instant crosstalk and let Core 1 perform 10 ms continuous debounce
+        if (gpio_get_level(GPIO_EMERGENCY_PIN) == 0) {
+            return;
+        }
+        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+        if (s_control_task_handle != NULL) {
+            vTaskNotifyGiveFromISR(s_control_task_handle, &xHigherPriorityTaskWoken);
+            portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+        }
         return;
     }
-    // 1. Immediate Physical Hardware Cutoff (Disable motor enable / PWM outputs)
+    // Software / Modbus emergency: immediate cutoff and latch
     gpio_set_level(GPIO_NUM_13, 0);
 #else
     (void)arg;
     s_simulated_emergency_gpio = 1;
 #endif
 
-    // 2. Atomic state transition to EMERGENCY (No mutex lock inside ISR)
+    // Atomic state transition to EMERGENCY (No mutex lock inside ISR)
     shared_data_set_state_atomic(MACHINE_STATE_EMERGENCY);
 
 #ifndef HOST_TEST
-    // 3. Notify Core 1 Control Task immediately
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     if (s_control_task_handle != NULL) {
         vTaskNotifyGiveFromISR(s_control_task_handle, &xHigherPriorityTaskWoken);
@@ -134,6 +141,15 @@ esp_err_t gpio_safety_init(void) {
     }
     gpio_isr_handler_add(GPIO_EMERGENCY_PIN, gpio12_emergency_isr, (void *)1);
 
+    gpio_pin_glitch_filter_config_t emerg_filter_cfg = {
+        .clk_src = GLITCH_FILTER_CLK_SRC_DEFAULT,
+        .gpio_num = GPIO_EMERGENCY_PIN,
+    };
+    gpio_glitch_filter_handle_t emerg_filter = NULL;
+    if (gpio_new_pin_glitch_filter(&emerg_filter_cfg, &emerg_filter) == ESP_OK) {
+        gpio_glitch_filter_enable(emerg_filter);
+    }
+
     // 5. Create Start Button Debounce Task on Core 0
     xTaskCreatePinnedToCore(
         start_button_debounce_task,
@@ -164,9 +180,9 @@ bool gpio_safety_is_emergency_active(void) {
     if (shared_data_get_state() == MACHINE_STATE_EMERGENCY) {
         return true;
     }
-#ifndef HOST_TEST
-    return (gpio_get_level(GPIO_EMERGENCY_PIN) != 0);
-#else
+#ifdef HOST_TEST
     return (s_simulated_emergency_gpio != 0);
+#else
+    return false;
 #endif
 }

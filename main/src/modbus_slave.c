@@ -96,6 +96,13 @@ esp_err_t modbus_slave_init(void) {
   g_modbus_holding_reg.open_loop_mode = OPEN_LOOP_MODE_BRAKE;
   float_to_registers(400.0f, &g_modbus_holding_reg.open_loop_coast_pos_hi,
                      &g_modbus_holding_reg.open_loop_coast_pos_lo);
+  float_to_registers(250.0f, &g_modbus_holding_reg.sine_center_hi,
+                     &g_modbus_holding_reg.sine_center_lo);
+  float_to_registers(100.0f, &g_modbus_holding_reg.sine_amp_hi,
+                     &g_modbus_holding_reg.sine_amp_lo);
+  float_to_registers(0.25f, &g_modbus_holding_reg.sine_freq_hi,
+                     &g_modbus_holding_reg.sine_freq_lo);
+  g_modbus_holding_reg.sine_cycles = 0;
 #ifndef HOST_TEST
 
   // 1. Re-enable console ASCII logging on UART0 / USB-C
@@ -256,15 +263,66 @@ void modbus_slave_sync_buffers(void) {
   if (cmd != CMD_NONE) {
     g_modbus_holding_reg.command = CMD_NONE; // Reset command register after reading
     if (cmd == CMD_START) {
+      if (shared_data_lock(pdMS_TO_TICKS(10))) {
+        g_system_data.sine_active = false;
+        shared_data_unlock();
+      }
       shared_data_request_state_change(MACHINE_STATE_MOVING);
     } else if (cmd == CMD_STOP) {
+      if (shared_data_lock(pdMS_TO_TICKS(10))) {
+        g_system_data.sine_active = false;
+        shared_data_unlock();
+      }
       shared_data_request_state_change(MACHINE_STATE_IDLE);
     } else if (cmd == CMD_RESET) {
+      if (shared_data_lock(pdMS_TO_TICKS(10))) {
+        g_system_data.sine_active = false;
+        shared_data_unlock();
+      }
       shared_data_request_state_change(MACHINE_STATE_IDLE);
     } else if (cmd == CMD_HOME) {
+      if (shared_data_lock(pdMS_TO_TICKS(10))) {
+        g_system_data.sine_active = false;
+        shared_data_unlock();
+      }
       shared_data_request_state_change(MACHINE_STATE_HOMING);
     } else if (cmd == CMD_OPEN_LOOP_TEST) {
+      if (shared_data_lock(pdMS_TO_TICKS(10))) {
+        g_system_data.sine_active = false;
+        shared_data_unlock();
+      }
       shared_data_request_state_change(MACHINE_STATE_OPEN_LOOP_TEST);
+    } else if (cmd == CMD_SINE_START) {
+      float center = registers_to_float(g_modbus_holding_reg.sine_center_hi,
+                                        g_modbus_holding_reg.sine_center_lo);
+      float amp = registers_to_float(g_modbus_holding_reg.sine_amp_hi,
+                                     g_modbus_holding_reg.sine_amp_lo);
+      float freq = registers_to_float(g_modbus_holding_reg.sine_freq_hi,
+                                      g_modbus_holding_reg.sine_freq_lo);
+      if (isnan(center) || isinf(center) || center < 0.0f) center = 0.0f;
+      if (center > 670.0f) center = 670.0f;
+      if (isnan(amp) || isinf(amp) || amp < 0.0f) amp = 0.0f;
+      if (amp > 335.0f) amp = 335.0f;
+      if (isnan(freq) || isinf(freq) || freq <= 0.0f) freq = 0.25f;
+      if (freq > 10.0f) freq = 10.0f;
+
+      if (shared_data_request_state_change(MACHINE_STATE_MOVING)) {
+        if (shared_data_lock(pdMS_TO_TICKS(10))) {
+          g_system_data.sine_center_mm = center;
+          g_system_data.sine_amp_mm = amp;
+          g_system_data.sine_freq_hz = freq;
+          g_system_data.sine_cycles = g_modbus_holding_reg.sine_cycles;
+          g_system_data.sine_active = true;
+          g_system_data.sine_seq++;
+          g_system_data.position_setpoint = center;
+          shared_data_unlock();
+        }
+      }
+    } else if (cmd == CMD_SINE_STOP) {
+      if (shared_data_lock(pdMS_TO_TICKS(10))) {
+        g_system_data.sine_active = false;
+        shared_data_unlock();
+      }
     } else if (cmd == CMD_SIMULATE_EMERGENCY) {
       gpio_safety_trigger_emergency_software();
     }
@@ -281,9 +339,15 @@ void modbus_slave_sync_buffers(void) {
   }
 
   if (shared_data_lock(pdMS_TO_TICKS(10))) {
-    // Read setpoint from Modbus holding registers
-    g_system_data.position_setpoint = registers_to_float(
-        g_modbus_holding_reg.setpoint_hi, g_modbus_holding_reg.setpoint_lo);
+    // Read setpoint from Modbus when native sine generator is inactive, else mirror live setpoint
+    if (!g_system_data.sine_active) {
+      g_system_data.position_setpoint = registers_to_float(
+          g_modbus_holding_reg.setpoint_hi, g_modbus_holding_reg.setpoint_lo);
+    } else {
+      float_to_registers(g_system_data.position_setpoint,
+                         &g_modbus_holding_reg.setpoint_hi,
+                         &g_modbus_holding_reg.setpoint_lo);
+    }
 
     // Synchronize PID gains with Modbus holding registers
     float mb_kp = registers_to_float(g_modbus_holding_reg.kp_hi,
@@ -423,7 +487,7 @@ static void modbus_slave_task(void *pvParameters) {
 
     modbus_slave_sync_buffers();
 
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
 #endif

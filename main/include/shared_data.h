@@ -84,6 +84,12 @@ typedef struct {
     bool button_start;        // Discrete Input 0x0001 (1: Pressed, 0: Released)
     bool safety_enable;       // Discrete Input 0x0002 (1: Enabled, 0: Disabled)
     bool led_status;          // Coil 0x0000 (1: ON, 0: OFF)
+    bool sine_active;         // Native 1000 Hz sine-wave generator active
+    float sine_center_mm;     // Sine center position (mm)
+    float sine_amp_mm;        // Sine amplitude (mm)
+    float sine_freq_hz;       // Sine frequency (Hz)
+    uint16_t sine_cycles;     // Sine cycles (0 = continuous)
+    uint32_t sine_seq;        // Incremented on each SINE_START to reset phase
 } SystemData;
 
 // Global instance & mutex handle

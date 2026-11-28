@@ -1,6 +1,12 @@
 #include <stdio.h>
 #include <math.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define CONTROL_EMERGENCY_DEBOUNCE_TICKS 10 // 10 ms continuous HIGH at 1000 Hz
+
 #ifndef HOST_TEST
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -28,34 +34,51 @@ static motor_driver_t g_motor;
 #ifndef HOST_TEST
 static const char *TAG = "MAIN_SYSTEM";
 
-// Deterministic Control Loop Task Pinned to Core 1 (100 Hz / 10 ms period)
+// Deterministic Control Loop Task Pinned to Core 1 (1000 Hz / 1 ms period)
 static void control_loop_task(void *pvParameters) {
     (void)pvParameters;
     TickType_t last_wake_time = xTaskGetTickCount();
-    const TickType_t period = pdMS_TO_TICKS(10); // 100 Hz
+    const TickType_t period = pdMS_TO_TICKS(1); // 1000 Hz
 
     int32_t raw_counts = 0;
     float current_pos_mm = 0.0f;
     float current_vel_mm_s = 0.0f;
     float position_setpoint = 0.0f;
     machine_state_t state = MACHINE_STATE_IDLE;
+    uint8_t emerg_high_ticks = 0;
+    uint32_t last_sine_seq = 0;
+    double sine_elapsed_s = 0.0;
 
     while (1) {
-        // 1. Direct Emergency ISR Notification Handling
-        if (ulTaskNotifyTake(pdTRUE, 0) > 0) {
-            shared_data_set_state_atomic(MACHINE_STATE_EMERGENCY);
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+
+        // 1. Hardware emergency requires 10 ms continuous HIGH to reject EMI spikes
+        if (gpio_get_level(GPIO_EMERGENCY_PIN) != 0) {
+            if (emerg_high_ticks < CONTROL_EMERGENCY_DEBOUNCE_TICKS) {
+                emerg_high_ticks++;
+            }
+            if (emerg_high_ticks >= CONTROL_EMERGENCY_DEBOUNCE_TICKS) {
+                gpio_set_level(GPIO_NUM_13, 0);
+                shared_data_set_state_atomic(MACHINE_STATE_EMERGENCY);
+            }
+        } else {
+            emerg_high_ticks = 0;
         }
 
         // 2. Read PCNT Encoder Hardware
         encoder_get_count(&g_encoder, &raw_counts);
 
-        // 3. Compute Linear Kinematics (Position & Velocity)
-        current_pos_mm = kinematics_update(&g_kinematics, raw_counts, 0.01f, &current_vel_mm_s);
+        // 3. Compute Linear Kinematics (Position & Velocity) at dt = 0.001 s
+        current_pos_mm = kinematics_update(&g_kinematics, raw_counts, 0.001f, &current_vel_mm_s);
 
         float kp = 2.0f, ki = 0.5f, kd = 0.05f;
         float open_loop_pwm = 100.0f;
         float open_loop_coast_pos_mm = 400.0f;
         uint16_t open_loop_mode = OPEN_LOOP_MODE_BRAKE;
+        bool sine_active = false;
+        float sine_center = 0.0f, sine_amp = 0.0f, sine_freq = 0.25f;
+        uint16_t sine_cycles = 0;
+        uint32_t sine_seq = 0;
 
         // 4. Fast Snapshot Mutex Lock (< 1 ms hold)
         if (shared_data_lock(pdMS_TO_TICKS(1))) {
@@ -67,6 +90,31 @@ static void control_loop_task(void *pvParameters) {
             open_loop_pwm = g_system_data.open_loop_pwm;
             open_loop_coast_pos_mm = g_system_data.open_loop_coast_pos_mm;
             open_loop_mode = g_system_data.open_loop_mode;
+            sine_active = g_system_data.sine_active;
+            sine_center = g_system_data.sine_center_mm;
+            sine_amp = g_system_data.sine_amp_mm;
+            sine_freq = g_system_data.sine_freq_hz;
+            sine_cycles = g_system_data.sine_cycles;
+            sine_seq = g_system_data.sine_seq;
+
+            if (sine_active && state == MACHINE_STATE_MOVING) {
+                if (sine_seq != last_sine_seq) {
+                    last_sine_seq = sine_seq;
+                    sine_elapsed_s = 0.0;
+                }
+                if (sine_cycles > 0 && (sine_elapsed_s * (double)sine_freq) >= (double)sine_cycles) {
+                    position_setpoint = sine_center;
+                    g_system_data.sine_active = false;
+                    g_system_data.position_setpoint = sine_center;
+                } else {
+                    double phase = 2.0 * M_PI * (double)sine_freq * sine_elapsed_s;
+                    position_setpoint = sine_center + sine_amp * (float)sin(phase);
+                    sine_elapsed_s += 0.001;
+                    g_system_data.position_setpoint = position_setpoint;
+                }
+            } else if (sine_active && state != MACHINE_STATE_MOVING) {
+                g_system_data.sine_active = false;
+            }
 
             // Publish telemetry to shared structure for Core 0 (IHM & Modbus)
             g_system_data.current_position = current_pos_mm;
@@ -110,7 +158,7 @@ static void control_loop_task(void *pvParameters) {
             s_open_loop_running = false;
             s_open_loop_coasting = false;
             s_coast_zero_vel_ticks = 0;
-            float duty = pid_compute(&g_pid, position_setpoint, current_pos_mm, 0.01f);
+            float duty = pid_compute(&g_pid, position_setpoint, current_pos_mm, 0.001f);
             motor_set_effort(&g_motor, duty);
         } else if (state == MACHINE_STATE_HOMING) {
             s_open_loop_running = false;

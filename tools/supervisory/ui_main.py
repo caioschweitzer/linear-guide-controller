@@ -501,7 +501,7 @@ class SupervisoryMainWindow(QMainWindow):
         self._sine_active: bool = False
         self._sine_start_time: float = 0.0
         self._sine_timer = QTimer(self)
-        self._sine_timer.setInterval(50)  # 20 Hz setpoint stream
+        self._sine_timer.setInterval(100)  # UI cycle-completion monitor (sine runs natively on ESP32 at 1000 Hz)
         self._sine_timer.timeout.connect(self._on_sine_tick)
 
         # Build UI layout
@@ -782,22 +782,24 @@ class SupervisoryMainWindow(QMainWindow):
         pid_layout.addWidget(QLabel("Kp (Proportional):"), 0, 0)
         self.kp_spin = QDoubleSpinBox()
         self.kp_spin.setRange(0.0, 1000000.0)
-        self.kp_spin.setSingleStep(0.1)
+        self.kp_spin.setSingleStep(0.01)
+        self.kp_spin.setDecimals(6)
         self.kp_spin.setValue(2.0)
         pid_layout.addWidget(self.kp_spin, 0, 1)
 
         pid_layout.addWidget(QLabel("Ki (Integral):"), 1, 0)
         self.ki_spin = QDoubleSpinBox()
         self.ki_spin.setRange(0.0, 1000000.0)
-        self.ki_spin.setSingleStep(0.05)
+        self.ki_spin.setSingleStep(0.001)
+        self.ki_spin.setDecimals(6)
         self.ki_spin.setValue(0.5)
         pid_layout.addWidget(self.ki_spin, 1, 1)
 
         pid_layout.addWidget(QLabel("Kd (Derivative):"), 2, 0)
         self.kd_spin = QDoubleSpinBox()
         self.kd_spin.setRange(0.0, 1000000.0)
-        self.kd_spin.setSingleStep(0.005)
-        self.kd_spin.setDecimals(4)
+        self.kd_spin.setSingleStep(0.0001)
+        self.kd_spin.setDecimals(6)
         self.kd_spin.setValue(0.05)
         pid_layout.addWidget(self.kd_spin, 2, 1)
 
@@ -1474,19 +1476,19 @@ class SupervisoryMainWindow(QMainWindow):
 
         sp0 = compute_sine_setpoint(0.0, center, amp, freq)
         self.sp_spinbox.setValue(sp0)
-        self.modbus_worker.queue_setpoint(sp0)
-        if self.latest_machine_state != 1:
-            self.modbus_worker.queue_command(1)  # CMD_START
+        self.modbus_worker.queue_sine_start(center, amp, freq, cycles)
         self._sine_timer.start()
         cyc_str = f"{cycles} ciclos" if cycles > 0 else "contínuo"
         self.lbl_sine_status.setText(f"Senoide: <font color='#A6E3A1'><b>ATIVA ({center:.1f} ± {amp:.1f} mm @ {freq:.2f} Hz, {cyc_str})</b></font>")
-        self.append_log(f"〰️ Senoide iniciada: centro={center:.1f} mm, amp={amp:.1f} mm, freq={freq:.2f} Hz ({cyc_str}).")
+        self.append_log(f"〰️ Senoide nativa ESP32 (1000 Hz) iniciada: centro={center:.1f} mm, amp={amp:.1f} mm, freq={freq:.2f} Hz ({cyc_str}).")
 
     def stop_sine_wave(self, reason: str = ""):
         if not self._sine_active:
             return
         self._sine_timer.stop()
         self._sine_active = False
+        if self.modbus_worker._connected:
+            self.modbus_worker.queue_sine_stop()
         self.btn_sine_start.setEnabled(True)
         self.btn_sine_stop.setEnabled(False)
         self.spin_sine_center.setEnabled(True)
@@ -1501,21 +1503,11 @@ class SupervisoryMainWindow(QMainWindow):
         if not self._sine_active:
             return
         elapsed = time.time() - self._sine_start_time
-        center = self.spin_sine_center.value()
-        amp = self.spin_sine_amp.value()
         freq = self.spin_sine_freq.value()
         cycles = self.spin_sine_cycles.value()
 
         if cycles > 0 and elapsed * freq >= cycles:
-            final_sp = compute_sine_setpoint(0.0, center, amp, freq)
-            self.sp_spinbox.setValue(final_sp)
-            self.modbus_worker.queue_setpoint(final_sp)
             self.stop_sine_wave(f"{cycles} ciclo(s) concluído(s).")
-            return
-
-        sp = compute_sine_setpoint(elapsed, center, amp, freq)
-        self.sp_spinbox.setValue(sp)
-        self.modbus_worker.queue_setpoint(sp)
 
     def apply_pid_gains(self):
         kp = self.kp_spin.value()

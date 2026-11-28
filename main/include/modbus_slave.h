@@ -22,11 +22,13 @@ extern "C" {
 #define CMD_RESET               3
 #define CMD_HOME                4
 #define CMD_OPEN_LOOP_TEST      5
+#define CMD_SINE_START          6
+#define CMD_SINE_STOP           7
 #define CMD_SIMULATE_EMERGENCY  99
 
 // Modbus Register Map Offsets & Sizes
 #define HOLDING_REG_START_ADDR  0x0000
-#define HOLDING_REG_COUNT       15     // Setpoint (2), Command (1), Kp (2), Ki (2), Kd (2), Burst Read Index (1), OL PWM (2), OL Mode (1), OL Coast Pos (2)
+#define HOLDING_REG_COUNT       22     // Setpoint (2), Command (1), Kp (2), Ki (2), Kd (2), Burst Read Index (1), OL PWM (2), OL Mode (1), OL Coast Pos (2), Sine Center/Amp/Freq/Cycles (7)
 
 #define INPUT_REG_START_ADDR    0x0000
 #define INPUT_REG_COUNT         17     // Pos (2), Vel (2), Duty (2), State (1), Burst Status (1), Count (1), Time (2), Pos (2), Vel (2), Duty (2)
@@ -54,6 +56,13 @@ typedef struct {
     uint16_t open_loop_mode;   // 0x000C uint16 (0: BRAKE, 1: COAST)
     uint16_t open_loop_coast_pos_hi; // 0x000D Float32 MSW (50.0 to 536.0 mm)
     uint16_t open_loop_coast_pos_lo; // 0x000E Float32 LSW (50.0 to 536.0 mm)
+    uint16_t sine_center_hi;         // 0x000F Float32 MSW (mm)
+    uint16_t sine_center_lo;         // 0x0010 Float32 LSW (mm)
+    uint16_t sine_amp_hi;            // 0x0011 Float32 MSW (mm)
+    uint16_t sine_amp_lo;            // 0x0012 Float32 LSW (mm)
+    uint16_t sine_freq_hi;           // 0x0013 Float32 MSW (Hz)
+    uint16_t sine_freq_lo;           // 0x0014 Float32 LSW (Hz)
+    uint16_t sine_cycles;            // 0x0015 uint16 (0: continuous)
 } holding_reg_params_t;
 
 // Input register structure
