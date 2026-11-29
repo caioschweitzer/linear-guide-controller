@@ -296,7 +296,7 @@ static void app_controller_start_impl(app_controller_t *self) {
     // Core 1: 1000 Hz Real-Time Control Task for GuiaLinear
     xTaskCreatePinnedToCore(
         app_control_task_core1,
-        "GuiaControl100Hz",
+        "GuiaControl1kHz",
         4096,
         self,
         10,
