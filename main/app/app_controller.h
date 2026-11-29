@@ -48,8 +48,7 @@ typedef enum {
     APP_STATE_IDLE = 0,
     APP_STATE_MOVING = 1,
     APP_STATE_EMERGENCY = 2,
-    APP_STATE_HOMING = 3,
-    APP_STATE_OPEN_LOOP_TEST = 4
+    APP_STATE_HOMING = 3
 } app_state_t;
 
 typedef struct app_controller_s {

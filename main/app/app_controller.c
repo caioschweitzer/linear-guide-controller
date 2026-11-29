@@ -13,7 +13,6 @@ static const char *app_state_to_str(app_state_t state) {
         case APP_STATE_MOVING:         return "MOVING";
         case APP_STATE_EMERGENCY:      return "EMERG ";
         case APP_STATE_HOMING:         return "HOMING";
-        case APP_STATE_OPEN_LOOP_TEST: return "OPNLP ";
         default:                       return "UNK   ";
     }
 }
@@ -72,16 +71,6 @@ static bool app_request_state_impl(app_controller_t *self, app_state_t new_state
         case APP_STATE_HOMING:
             self->guia.start_homing(&self->guia);
             break;
-        case APP_STATE_OPEN_LOOP_TEST: {
-            float ol_pwm = 100.0f;
-            uint16_t ol_mode = GUIA_OPEN_LOOP_MODE_BRAKE;
-            float ol_coast_pos = 400.0f;
-            if (self->modbus) {
-                self->modbus->get_open_loop_config(self->modbus->regs, &ol_pwm, &ol_mode, &ol_coast_pos);
-            }
-            self->guia.start_open_loop(&self->guia, ol_pwm, ol_mode, ol_coast_pos);
-            break;
-        }
         default:
             self->guia.stop_idle(&self->guia);
             break;
@@ -168,19 +157,6 @@ static void app_supervision_task_core0(void *pvParameters) {
             self->request_state(self, APP_STATE_IDLE);
         } else if (cmd == MB_CMD_HOME) {
             self->request_state(self, APP_STATE_HOMING);
-        } else if (cmd == MB_CMD_OPEN_LOOP_TEST) {
-            self->request_state(self, APP_STATE_OPEN_LOOP_TEST);
-        } else if (cmd == MB_CMD_SINE_START) {
-            if (!self->btn_emergency.is_pressed(&self->btn_emergency) &&
-                (app_state_t)atomic_load(&self->state) != APP_STATE_EMERGENCY) {
-                float center = 250.0f, amp = 100.0f, freq = 0.25f;
-                uint16_t cycles = 0;
-                self->modbus->get_sine_config(self->modbus->regs, &center, &amp, &freq, &cycles);
-                atomic_store(&self->state, (uint16_t)APP_STATE_MOVING);
-                self->guia.start_sine(&self->guia, center, amp, freq, cycles);
-            }
-        } else if (cmd == MB_CMD_SINE_STOP) {
-            self->guia.stop_sine(&self->guia);
         } else if (cmd == MB_CMD_SIMULATE_EMERGENCY) {
             self->trigger_emergency(self);
         }
@@ -192,15 +168,10 @@ static void app_supervision_task_core0(void *pvParameters) {
             self->request_state(self, APP_STATE_MOVING);
         }
 
-        // 5. Forward setpoint (when native sine generator is inactive) and PID gains from Modbus to GuiaLinear
-        guia_telemetry_t pre_tel = self->guia.get_telemetry(&self->guia);
+        // 5. Forward setpoint and PID gains from Modbus to GuiaLinear
         if (self->modbus) {
-            if (!pre_tel.sine_active) {
-                float sp = self->modbus->get_setpoint(self->modbus->regs);
-                self->guia.set_setpoint(&self->guia, sp);
-            } else {
-                self->modbus->set_setpoint_readback(self->modbus->regs, pre_tel.setpoint_mm);
-            }
+            float sp = self->modbus->get_setpoint(self->modbus->regs);
+            self->guia.set_setpoint(&self->guia, sp);
 
             float kp = self->guia.kp;
             float ki = self->guia.ki;
@@ -211,10 +182,10 @@ static void app_supervision_task_core0(void *pvParameters) {
             }
         }
 
-        // 6. Read telemetry from GuiaLinear and sync autonomous routine completion (HOMING / OPEN_LOOP)
+        // 6. Read telemetry from GuiaLinear and sync autonomous routine completion (HOMING)
         guia_telemetry_t tel = self->guia.get_telemetry(&self->guia);
         app_state_t state = (app_state_t)atomic_load(&self->state);
-        if ((state == APP_STATE_HOMING || state == APP_STATE_OPEN_LOOP_TEST) && tel.routine_finished) {
+        if (state == APP_STATE_HOMING && tel.routine_finished) {
             atomic_store(&self->state, (uint16_t)APP_STATE_IDLE);
             state = APP_STATE_IDLE;
         }
@@ -222,34 +193,24 @@ static void app_supervision_task_core0(void *pvParameters) {
         // 7. Update Status LED blink pattern according to FSM state
         uint32_t blink_ms = 0;
         switch (state) {
-            case APP_STATE_IDLE:           blink_ms = 0;   break; // Solid ON
-            case APP_STATE_MOVING:         blink_ms = 500; break; // 1 Hz
-            case APP_STATE_EMERGENCY:      blink_ms = 100; break; // 5 Hz
-            case APP_STATE_HOMING:         blink_ms = 250; break; // 2 Hz
-            case APP_STATE_OPEN_LOOP_TEST: blink_ms = 125; break; // 4 Hz
-            default:                       blink_ms = 0;   break;
+            case APP_STATE_IDLE:      blink_ms = 0;   break; // Solid ON
+            case APP_STATE_MOVING:    blink_ms = 500; break; // 1 Hz
+            case APP_STATE_EMERGENCY: blink_ms = 100; break; // 5 Hz
+            case APP_STATE_HOMING:    blink_ms = 250; break; // 2 Hz
+            default:                  blink_ms = 0;   break;
         }
         self->led.update_blink(&self->led, blink_ms, now_ms);
 
-        // 8. Publish telemetry & indexed burst buffer sample to ModbusSlave
+        // 8. Publish telemetry to Modbus
         uint8_t discrete_bits = 0;
-        if (self->btn_emergency.is_pressed(&self->btn_emergency))     discrete_bits |= (1U << 0);
-        if (self->btn_start.is_pressed(&self->btn_start))             discrete_bits |= (1U << 1);
+        if (self->btn_emergency.is_pressed(&self->btn_emergency))         discrete_bits |= (1U << 0);
+        if (self->btn_start.is_pressed(&self->btn_start))                 discrete_bits |= (1U << 1);
         if (self->btn_safety_enable.is_pressed(&self->btn_safety_enable)) discrete_bits |= (1U << 2);
-        if (tel.is_home_pressed)                                      discrete_bits |= (1U << 3);
+        if (tel.is_home_pressed)                                          discrete_bits |= (1U << 3);
 
         if (self->modbus) {
             self->modbus->set_telemetry(self->modbus->regs, tel.position_mm, tel.velocity_mm_s,
                                         tel.effort_pct, (uint16_t)state, discrete_bits, self->led.state);
-
-            uint16_t b_idx = self->modbus->get_burst_read_index(self->modbus->regs);
-            uint16_t b_status = 0;
-            uint16_t b_count = 0;
-            guia_burst_sample_t b_sample = {0};
-            self->guia.get_burst_sample(&self->guia, b_idx, &b_status, &b_count, &b_sample);
-            self->modbus->set_burst_sample(self->modbus->regs, b_status, b_count,
-                                           b_sample.time_ms, b_sample.position_mm,
-                                           b_sample.velocity_mm_s, b_sample.duty_pct);
         }
 
         // 9. Refresh 16x2 I2C LCD Display at 2 Hz (every 500 ms)

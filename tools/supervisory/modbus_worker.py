@@ -342,8 +342,8 @@ class ModbusWorker(QThread):
         if not self._client or not self._connected:
             return None
 
-        # 1. Read Input Registers 0x0000 to 0x0008 (9 registers: Pos, Vel, Duty, State, Burst Status, Burst Count)
-        res_in = self._client.read_input_registers(address=0x0000, count=9, slave=self.slave_id)
+        # 1. Read Input Registers 0x0000 to 0x0006 (7 registers: Pos, Vel, Duty, State)
+        res_in = self._client.read_input_registers(address=0x0000, count=7, slave=self.slave_id)
         if hasattr(res_in, "isError") and res_in.isError():
             return None
 
