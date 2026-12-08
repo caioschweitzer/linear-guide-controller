@@ -33,8 +33,6 @@ class ModbusWorker(QThread):
     telemetry_updated = pyqtSignal(dict)
     connection_status_changed = pyqtSignal(bool, str)
     log_message = pyqtSignal(str)
-    burst_data_ready = pyqtSignal(list)
-    burst_status_changed = pyqtSignal(int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,9 +48,6 @@ class ModbusWorker(QThread):
         self._last_reconnect_attempt: float = 0.0
         self._client: Optional[ModbusTcpClient] = None
         self._command_queue: queue.Queue = queue.Queue()
-        self._last_burst_status: int = 0
-        self._is_downloading_burst: bool = False
-        self._last_open_loop_pwm: float = 100.0
         self._poll_cycle: int = 0
         self._cached_slow_telemetry: Dict[str, Any] = {
             "estop_button": False,
@@ -83,34 +78,11 @@ class ModbusWorker(QThread):
     def queue_command(self, cmd_code: int):
         self._command_queue.put({"action": "WRITE_COMMAND", "value": cmd_code})
 
-    def queue_open_loop_test(self, pwm_pct: float = 100.0, mode: int = 0, coast_pos_mm: float = 400.0):
-        clamped_pwm = max(1.0, min(100.0, float(pwm_pct)))
-        valid_mode = 1 if int(mode) == 1 else 0
-        clamped_coast = max(50.0, min(536.0, float(coast_pos_mm)))
-        self._command_queue.put({
-            "action": "OPEN_LOOP_TEST",
-            "pwm": clamped_pwm,
-            "mode": valid_mode,
-            "coast_pos_mm": clamped_coast,
-        })
-
     def queue_emergency(self):
         self._command_queue.put({"action": "WRITE_EMERGENCY"})
 
     def queue_pid_gains(self, kp: float, ki: float, kd: float):
         self._command_queue.put({"action": "WRITE_PID", "kp": kp, "ki": ki, "kd": kd})
-
-    def queue_sine_start(self, center_mm: float, amp_mm: float, freq_hz: float, cycles: int = 0):
-        self._command_queue.put({
-            "action": "SINE_START",
-            "center": float(center_mm),
-            "amp": float(amp_mm),
-            "freq": float(freq_hz),
-            "cycles": max(0, int(cycles)),
-        })
-
-    def queue_sine_stop(self):
-        self._command_queue.put({"action": "SINE_STOP"})
 
     def stop_thread(self):
         self._running = False
@@ -163,19 +135,8 @@ class ModbusWorker(QThread):
                     self._do_write_command(cmd["value"])
                 elif action == "WRITE_EMERGENCY" and self._connected:
                     self._do_write_emergency()
-                elif action == "OPEN_LOOP_TEST" and self._connected:
-                    pwm_pct = cmd.get("pwm", 100.0)
-                    mode = cmd.get("mode", 0)
-                    coast_pos = cmd.get("coast_pos_mm", 400.0)
-                    self._do_write_open_loop_params(pwm_pct, mode, coast_pos)
-                    self._do_write_command(5)
                 elif action == "WRITE_PID" and self._connected:
                     self._do_write_pid(cmd["kp"], cmd["ki"], cmd["kd"])
-                elif action == "SINE_START" and self._connected:
-                    self._do_write_sine_params(cmd["center"], cmd["amp"], cmd["freq"], cmd["cycles"])
-                    self._do_write_command(6)
-                elif action == "SINE_STOP" and self._connected:
-                    self._do_write_command(7)
             except queue.Empty:
                 break
             except Exception as e:
@@ -243,7 +204,7 @@ class ModbusWorker(QThread):
             self.log_message.emit(f"Set Target Position -> {val_mm:.2f} mm")
 
     def _do_write_command(self, cmd_code: int):
-        cmd_names = {1: "START", 2: "STOP", 3: "RESET", 4: "HOME", 5: "OPEN_LOOP_TEST", 99: "SIMULATE_EMERGENCY"}
+        cmd_names = {1: "START", 2: "STOP", 3: "RESET", 4: "HOME", 99: "SIMULATE_EMERGENCY"}
         name = cmd_names.get(cmd_code, f"CMD_{cmd_code}")
         res = self._client.write_register(address=0x0002, value=cmd_code, slave=self.slave_id)
         if hasattr(res, "isError") and res.isError():
@@ -261,24 +222,6 @@ class ModbusWorker(QThread):
         except Exception as e:
             self.log_message.emit(f"Emergency coil trigger warning: {e}")
 
-    def _do_write_open_loop_params(self, pwm_pct: float, mode: int = 0, coast_pos_mm: float = 400.0):
-        clamped = max(1.0, min(100.0, float(pwm_pct)))
-        valid_mode = 1 if int(mode) == 1 else 0
-        clamped_coast = max(50.0, min(536.0, float(coast_pos_mm)))
-
-        pwm_hi, pwm_lo = float_to_registers(clamped)
-        coast_hi, coast_lo = float_to_registers(clamped_coast)
-        payload = [pwm_hi, pwm_lo, valid_mode, coast_hi, coast_lo]
-        res = self._client.write_registers(address=0x000A, values=payload, slave=self.slave_id)
-        if hasattr(res, "isError") and res.isError():
-            self.log_message.emit(f"Failed to write open-loop params (PWM {clamped:.1f}%, mode {valid_mode})")
-        else:
-            self._last_open_loop_pwm = clamped
-            mode_str = "COAST" if valid_mode == 1 else "BRAKE"
-            self.log_message.emit(
-                f"Set Open-Loop -> PWM: {clamped:.1f}%, Mode: {mode_str}, CutPos: {clamped_coast:.1f} mm"
-            )
-
     def _do_write_pid(self, kp: float, ki: float, kd: float):
         kp_hi, kp_lo = float_to_registers(kp)
         ki_hi, ki_lo = float_to_registers(ki)
@@ -290,53 +233,6 @@ class ModbusWorker(QThread):
             self.log_message.emit("Failed to update PID gains via Modbus.")
         else:
             self.log_message.emit(f"Updated PID Gains -> Kp: {kp:.6f}, Ki: {ki:.6f}, Kd: {kd:.6f}")
-
-    def _do_write_sine_params(self, center_mm: float, amp_mm: float, freq_hz: float, cycles: int):
-        c_hi, c_lo = float_to_registers(center_mm)
-        a_hi, a_lo = float_to_registers(amp_mm)
-        f_hi, f_lo = float_to_registers(freq_hz)
-        cyc = max(0, min(65535, int(cycles)))
-        payload = [c_hi, c_lo, a_hi, a_lo, f_hi, f_lo, cyc]
-
-        res = self._client.write_registers(address=0x000F, values=payload, slave=self.slave_id)
-        if hasattr(res, "isError") and res.isError():
-            self.log_message.emit("Failed to write native sine parameters via Modbus.")
-        else:
-            self.log_message.emit(
-                f"Native Sine Params -> Center: {center_mm:.1f} mm, Amp: {amp_mm:.1f} mm, Freq: {freq_hz:.2f} Hz, Cycles: {cyc}"
-            )
-
-    def _do_download_burst_buffer(self, count: int):
-        if not self._client or not self._connected or count <= 0:
-            return
-        self._is_downloading_burst = True
-        self.log_message.emit(f"📥 Descarregando buffer de malha aberta ({count} amostras) do ESP32...")
-        samples = []
-        try:
-            for i in range(count):
-                # Write sample index to holding register 0x0009
-                self._client.write_register(address=0x0009, value=i, slave=self.slave_id)
-                # Read sample input registers (0x0009 to 0x0010: 8 registers: time, pos, vel, duty)
-                res = self._client.read_input_registers(address=0x0009, count=8, slave=self.slave_id)
-                if hasattr(res, "isError") and res.isError():
-                    continue
-                regs = res.registers
-                time_ms = ((regs[0] & 0xFFFF) << 16) | (regs[1] & 0xFFFF)
-                pos = registers_to_float(regs[2], regs[3])
-                vel = registers_to_float(regs[4], regs[5])
-                sample_duty = registers_to_float(regs[6], regs[7]) if len(regs) >= 8 else self._last_open_loop_pwm
-                samples.append({
-                    "time_s": round(time_ms / 1000.0, 3),
-                    "position_mm": round(pos, 3),
-                    "velocity_mm_s": round(vel, 3),
-                    "duty_pct": round(sample_duty, 2)
-                })
-            self.log_message.emit(f"✅ Download concluído: {len(samples)} pontos recebidos com sucesso.")
-            self.burst_data_ready.emit(samples)
-        except Exception as e:
-            self.log_message.emit(f"❌ Erro no download do buffer de malha aberta: {e}")
-        finally:
-            self._is_downloading_burst = False
 
     def _poll_telemetry(self) -> Optional[Dict[str, Any]]:
         if not self._client or not self._connected:
@@ -351,16 +247,7 @@ class ModbusWorker(QThread):
         vel = registers_to_float(res_in.registers[2], res_in.registers[3])
         duty = registers_to_float(res_in.registers[4], res_in.registers[5])
         state = res_in.registers[6]
-        burst_status = res_in.registers[7] if len(res_in.registers) > 7 else 0
-        burst_count = res_in.registers[8] if len(res_in.registers) > 8 else 0
 
-        if burst_status != self._last_burst_status:
-            self.burst_status_changed.emit(burst_status, burst_count)
-            if burst_status == 2 and not self._is_downloading_burst and burst_count > 0:
-                self._do_download_burst_buffer(burst_count)
-            elif burst_status == 3:
-                self.log_message.emit("⚠️ Ensaio de malha aberta abortado (timeout ou emergência).")
-            self._last_burst_status = burst_status
         # 2. Read Holding Registers 0x0000 to 0x0008 (9 registers: setpoint, command, kp, ki, kd)
         res_hold = self._client.read_holding_registers(address=0x0000, count=9, slave=self.slave_id)
         setpoint = 0.0
@@ -402,6 +289,4 @@ class ModbusWorker(QThread):
             "kp": kp,
             "ki": ki,
             "kd": kd,
-            "burst_status": burst_status,
-            "burst_sample_count": burst_count
         }
