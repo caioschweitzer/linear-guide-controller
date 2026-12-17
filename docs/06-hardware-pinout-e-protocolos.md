@@ -28,6 +28,39 @@ Todos os pinos são definidos em `main/app/app_controller.h` (lógica `3,3 V`):
 
 > **Nota sobre o sensor *home* (GPIO 37):** O contato é **Normalmente Fechado (NF)** ligado ao GND com pull-up interno habilitado. Em repouso (fora do *home*), o pino lê `LOW` (`false`). Quando acionado (ou se o cabo romper), o contato abre e o pull-up leva o pino a `HIGH` (`true`).
 
+### 1.1 Esquemáticos Elétricos de Segurança e Referência
+
+**Botão de Emergência — E-Stop (GPIO 12, NA / Ativo-ALTO com Pull-Down interno):**
+```text
+                  +3.3V
+                    │
+             ┌──────┴──────┐
+             │ Botão NA    │  (Normalmente Aberto / Active-HIGH)
+             │  (E-Stop)   │
+             └──────┬──────┘
+                    │
+   ESP32-S3 GPIO 12 ◄───────┐
+   (ISR borda subida +      │
+    glitch filter HW) ┌─────┴─────┐
+                      │ Pull-Down │
+                      │  Interno  │
+                      └─────┬─────┘
+                           GND
+```
+
+**Sensor *Home* (GPIO 37, NF ao GND com Pull-Up interno ~45 kΩ — *fail-safe* para fio partido):**
+```text
+       +3.3V (Pull-Up interno ~45 kΩ)
+             │
+             ├──────────────────────────► ESP32-S3 GPIO 37 (Entrada Digital)
+             │
+        ┌────┴────┐
+        │ SENSOR  │ (NF / NC — Fechado para GND quando fora do Home)
+        └────┬────┘
+             │
+            GND
+```
+
 ---
 
 ## 2. Detalhes dos Periféricos
@@ -137,3 +170,19 @@ Todos os pinos são definidos em `main/app/app_controller.h` (lógica `3,3 V`):
 | **Exceções** | `0x02` (Illegal Data Address) | Padrão `esp-modbus` |
 | **Execução** | Síncrona dentro de `AppSupervision` (`poll` 2 ms) | Assíncrona em task dedicada `mb_tcp_port` (Core 0, prio 10, até 5 conexões) |
 | **Logs ESP-IDF** | **Desabilitados** (`esp_log_level_set("*", ESP_LOG_NONE)`) | Habilitados (UART0 / USB JTAG) |
+
+### 3.4 Fluxo de Dados de Comunicação (Host ↔ ESP32-S3)
+
+```text
+ [ SCADA / Host ]      [ Core 0: AppSupervision / modbus_if ]    [ Core 1: guia_linear_t ]
+        │                                 │                                  │
+        │── FC 0x10 Write Setpoint ──────▶│ (TCP :502 ou USB RTU)            │
+        │                                 │── Atualiza Holding 0x0000..0001  │
+        │◄─ FC 0x10 ACK ──────────────────│                                  │
+        │                                 │── guia.set_setpoint(&guia, sp) ─▶│ (portMUX lock)
+        │                                 │                                  │── step(&guia, 0.001f)
+        │                                 │                                  │   PID → ServoMotor
+        │                                 │◄─ tel = guia.get_telemetry() ────│ (portMUX lock)
+        │── FC 0x04 Read Telemetry ──────▶│                                  │
+        │◄─ Input Regs 0x0000..0x0006 ────│                                  │
+```

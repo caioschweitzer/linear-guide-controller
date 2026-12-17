@@ -9,9 +9,10 @@ A leitura de posição e velocidade é executada no início de cada chamada de `
    onde $s_{\text{dir}} = +1$ (configurado em `guia_linear_create`).
 
 2. **Posição linear (mm):**
-   $$x[k] = N[k] \cdot K_{\text{mm}}, \qquad K_{\text{mm}} = 0{,}0424115\;\text{mm/pulso}$$
-   - Resolução: `~23,5785 pulsos/mm`.
+   $$x[k] = N[k] \cdot K_{\text{mm}}, \qquad K_{\text{mm}} = \frac{P}{N_{\text{rev}}} = \frac{42{,}4115\;\text{mm/rev}}{1000\;\text{pulsos/rev}} = 0{,}0424115\;\text{mm/pulso}$$
+   - Resolução: `~23,5785 pulsos/mm` (encoder equivalente a `250 PPR` em quadratura 4× = `1000 pulsos/rev`).
    - Curso máximo útil: `670,0 mm` (`~15.798 pulsos`).
+   - `guia_linear_t::step(self, dt)` é agnóstico à frequência de amostragem, recebendo `dt = 0.001 s` do Core 1.
 
 3. **Velocidade bruta (derivada *backward*):**
    $$v_{\text{raw}}[k] = \frac{x[k] - x[k-1]}{\Delta t}$$

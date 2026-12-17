@@ -112,3 +112,59 @@ O problema central resolvido por este projeto consiste em **projetar e implement
 - **Relógio do FreeRTOS:** `CONFIG_FREERTOS_HZ = 1000` (obrigatório para que `pdMS_TO_TICKS(1)` resulte em `1` tick em vez de `0`).
 - **Frequência da CPU:** `160 MHz` configurada em `sdkconfig` (hardware suporta até `240 MHz`).
 - **Rede Ethernet (modo TCP):** IPv4 estático (DHCP cliente desabilitado explicitamente em `wiz_eth.c`), padrão `192.168.1.100/24`, gateway `192.168.1.1`, porta TCP `502`.
+
+---
+
+## 8. Dimensões Mecânicas e Layout Físico da Bancada
+
+*(Dados físicos registrados na documentação original do projeto.)*
+
+### 8.1 Parâmetros Mecânicos e Cinemáticos
+
+| Propriedade Mecânica | Símbolo | Valor | Unidade |
+| :--- | :-: | :-: | :--- |
+| Passo / avanço por volta (*Lead Screw Pitch*) | $P$ | `42,4115` | mm / revolução |
+| Curso linear útil máximo (`GUIA_MAX_TRAVEL_MM`) | $L_{\text{max}}$ | `670,0` | mm |
+| Escala cinemática (`GUIA_MM_PER_PULSE`) | $K_{\text{mm}}$ | `0,0424115` | mm / pulso |
+| Pulsos equivalentes por volta (4×) | $N_{\text{rev}}$ | `1000` | pulsos / rev *(250 PPR × 4)* |
+| Banda morta de posição (`deadband_mm`) | $e_{\text{dead}}$ | `0,05` | mm |
+| Fator EMA de velocidade (`alpha_vel`) | $\alpha_v$ | `0,20` | adimensional |
+| Fator EMA da derivada (`alpha_d`) | $\alpha_d$ | `0,15` | adimensional |
+
+> **Observação:** $\pi \times 13{,}50\;\text{mm} \approx 42{,}4115\;\text{mm/rev}$, e $42{,}4115 / 1000 = 0{,}0424115\;\text{mm/pulso}$.
+
+### 8.2 Dimensões Estruturais e Posicionamento dos Sensores
+
+| Componente / Característica Física | Dimensão | Unidade | Descrição / Notas |
+| :--- | :-: | :-: | :--- |
+| **Comprimento total da guia linear** | `800,00` | mm (`80 cm`) | Comprimento físico estrutural total do trilho |
+| **Diâmetro interno do eixo do motor** | `13,50` | mm | Diâmetro interno do acoplamento / eixo |
+| **Diâmetro externo do eixo do motor** | `16,04` | mm | Diâmetro externo do eixo do motor |
+| **Largura física do sensor** | `24,30` | mm | Dimensão física da carcaça do sensor |
+| **Origem física até sensor Home** | `37,68` | mm | Distância do início do trilho até o sensor Home |
+| **Origem física até fim de curso FC0** | `700,00` | mm (`70 cm`) | Distância do início do trilho até o sensor FC0 |
+| **Distância entre FC0 e FC1** | `9,18` | mm | Separação entre os fins de curso FC0 e FC1 |
+| **FC1 até o final da guia** | `38,58` | mm | Distância entre o sensor FC1 e o fim do trilho (`800 mm`) |
+
+> **Nota:** Os sensores físicos `FC0` e `FC1` estão presentes no layout mecânico da bancada, porém **não estão mapeados nem lidos** pelo firmware atual (apenas o sensor `Home` no GPIO 37 é lido; o limite superior é imposto por software em `670,0 mm`).
+
+### 8.3 Layout Físico da Guia Linear
+
+```text
+  [Motor DC & Encoder Óptico]
+  └─ Eixo: Ø interno 13.50 mm, Ø externo 16.04 mm
+        │
+        ▼
+  [Acoplamento] ───► [Transmissão: 42.4115 mm/rev]
+                           │
+                           ▼ (Movimento do carro x(t))
+  Início                                                                            Fim
+  (0.0 mm)     [Sensor Home]                            [FC0]  [FC1]            (800.0 mm)
+     │               │                                    │      │                   │
+     ├──── 37.68mm ──┤──────────── 700.00mm ──────────────┼9.18mm┼──── 38.58mm ──────┤
+     │               │                                    │      │                   │
+     ▼               ▼                                    ▼      ▼                   ▼
+ ┌───────────────────────────────────────────────────────────────────────────────────┐
+ │                         Trilho da Guia Linear (800 mm Total)                      │
+ └───────────────────────────────────────────────────────────────────────────────────┘
+```

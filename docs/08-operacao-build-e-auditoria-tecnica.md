@@ -50,6 +50,18 @@ No modo TCP, configure a interface de rede do PC na mesma sub-rede estática (ex
 5. **Sintonia PID:** Ajuste `Kp`, `Ki`, `Kd` (até 6 casas decimais) e clique em `APPLY PID GAINS`. *(Atenção: ganhos não são salvos em NVS; voltam a `2.0 / 0.5 / 0.05` após reinicialização.)*
 6. **Emergência e Reset:** Acione o botão físico E-Stop (GPIO 12) por ≥ 10 ms ou clique em `EMERGENCY STOP`. O LED piscará a `5 Hz`. Para retornar, **libere o botão físico** e envie `RESET FAULT` (comando `3`) ou `STOP` (comando `2`).
 
+### 2.1 Checklist de Validação em Bancada
+
+*(O firmware em `main/` é ESP-IDF puro — todos os stubs/condicionais `#ifdef HOST_TEST` foram removidos na refatoração OO-C, devendo a validação ser feita diretamente no ESP32-S3.)*
+
+- [ ] **Conectividade Modbus:** Iniciar `./start_supervisory.sh`, conectar ao controlador (TCP `192.168.1.100:502`, Slave ID `1`, ou RTU se compilado com `CONFIG_MODBUS_TRANSPORT_RTU`) e confirmar telemetria contínua (`pos`, `vel`, `duty`, `state = IDLE`).
+- [ ] **Botão Start físico (`GPIO 11`):** Pressionar e verificar atualização do Discrete Input bit `1` e alternância `IDLE ↔ MOVING` (após debounce de `50 ms`).
+- [ ] **Botão de Emergência (`GPIO 12`):** Pressionar por ≥ `10 ms` e verificar Discrete Input bit `0 = 1`, frenagem imediata do motor, estado `EMERGENCY`, LED piscando a `5 Hz` e rejeição de `START` até soltar o botão e enviar `RESET`/`STOP`.
+- [ ] **Sensor *Home* (`GPIO 37`):** Acionar o sensor e verificar Discrete Input bit `3 = 1` (e testar desconexão/abertura do contato NF confirmando comportamento *fail-safe* em nível alto).
+- [ ] ***Homing* autônomo (`CMD = 4`):** Confirmar recuo a `-60%` PWM até acionar o sensor *home*, frenagem imediata, zeramento da posição (`0.00 mm`) e retorno automático para `IDLE`.
+- [ ] **Posicionamento em malha fechada (`CMD = 1`):** Enviar setpoint em `[0.0, 670.0] mm` (e testar clamp acima de `670.0 mm`), verificar convergência suave e esforço `0.0%` dentro da banda morta `±0.05 mm`.
+- [ ] **Display LCD 16×2 I2C (`0x27`):** Verificar atualização a `2 Hz` (`P:xxx.xx mm` / `V:xxx.x S:STATE`), desconectar o barramento I2C brevemente e confirmar reconexão automática após reconectar (intervalo de `2 s`).
+
 ---
 
 ## 3. Auditoria Técnica: Riscos, Bugs e Inconsistências Encontradas

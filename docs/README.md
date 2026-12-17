@@ -54,14 +54,15 @@ flowchart LR
 
 | # | Documento | Conteúdo Principal |
 | :-: | :--- | :--- |
-| 01 | [01-problema-e-requisitos.md](01-problema-e-requisitos.md) | Definição do problema, contexto, objetivos, escopo, requisitos funcionais, não funcionais, de segurança e restrições físicas. |
+| 01 | [01-problema-e-requisitos.md](01-problema-e-requisitos.md) | Definição do problema, objetivos, escopo, requisitos (RF/RNF/segurança), restrições e dimensões mecânicas/layout físico da bancada. |
 | 02 | [02-arquitetura-e-engenharia-de-software.md](02-arquitetura-e-engenharia-de-software.md) | Arquitetura em 4 camadas, padrão OO-C (Padrão A), injeção de dependência, organização de arquivos, build e decisões de engenharia. |
 | 03 | [03-classes-e-relacoes.md](03-classes-e-relacoes.md) | Catálogo completo de todas as classes (structs OO-C e Python), atributos, métodos e diagramas UML de composição/dependência. |
 | 04 | [04-rtos-nucleos-e-concorrencia.md](04-rtos-nucleos-e-concorrencia.md) | Distribuição Core 0 / Core 1, tasks FreeRTOS e ESP-IDF, ISRs, primitivas de sincronização, diagramas de sequência e watchdogs. |
 | 05 | [05-controle-cinematica-e-fsm.md](05-controle-cinematica-e-fsm.md) | Blocos de controle, equações matemáticas do PID com anti-windup e filtragem, cinemática, FSM, homing e reversão de motor. |
-| 06 | [06-hardware-pinout-e-protocolos.md](06-hardware-pinout-e-protocolos.md) | Pinout completo do ESP32-S3, periféricos (MCPWM, PCNT, I2C, SPI, USB JTAG), W5500 e mapa completo de registradores Modbus. |
+| 06 | [06-hardware-pinout-e-protocolos.md](06-hardware-pinout-e-protocolos.md) | Pinout do ESP32-S3, esquemáticos elétricos (E-Stop/Home), periféricos, W5500, fluxo de dados e mapa de registradores Modbus. |
 | 07 | [07-supervisorio-scada.md](07-supervisorio-scada.md) | Aplicação desktop Python/PyQt6: arquitetura, worker de rede, widgets, gráficos, temas, polling e script de inicialização. |
-| 08 | [08-operacao-build-e-auditoria-tecnica.md](08-operacao-build-e-auditoria-tecnica.md) | Guia de compilação, configuração Kconfig, gravação, operação, e auditoria técnica detalhada (riscos, bugs e dívidas técnicas). |
+| 08 | [08-operacao-build-e-auditoria-tecnica.md](08-operacao-build-e-auditoria-tecnica.md) | Guia de build, configuração Kconfig, operação, checklist de validação em bancada e auditoria técnica (riscos e dívidas técnicas). |
+| PDF | [esp32-s3_datasheet_en.pdf](esp32-s3_datasheet_en.pdf) | Datasheet oficial do microcontrolador ESP32-S3 (restaurado do histórico Git `e69b0cc~1`). |
 
 ---
 
